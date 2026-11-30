@@ -5,6 +5,7 @@ import JSZip from 'jszip';
 import mammoth from 'mammoth';
 import pdfParse from 'pdf-parse';
 import WordExtractor from 'word-extractor';
+import { sanitizeHtmlFragment } from './htmlSanitizer.js';
 
 type UploadedDocument = {
   originalname: string;
@@ -168,15 +169,7 @@ function textToHtml(value: string) {
 }
 
 function normalizeHtml(value: string) {
-  const trimmed = value.trim();
-
-  if (!trimmed) {
-    return '<p></p>';
-  }
-
-  return trimmed
-    .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/<style[\s\S]*?<\/style>/gi, '');
+  return sanitizeHtmlFragment(value);
 }
 
 function extensionOf(fileName: string) {
@@ -198,7 +191,8 @@ function stripRtf(rtf: string) {
 
 async function parseDoc(buffer: Buffer, originalname: string) {
   const tempDir = await mkdtemp(path.join(os.tmpdir(), 'citation-import-'));
-  const tempPath = path.join(tempDir, originalname);
+  const safeFileName = path.basename(originalname).replace(/[^\w.-]+/g, '_') || 'document.doc';
+  const tempPath = path.join(tempDir, safeFileName);
   const extractor = new WordExtractor();
 
   try {

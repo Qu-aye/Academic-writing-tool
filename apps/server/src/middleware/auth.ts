@@ -30,9 +30,8 @@ export async function requireAuth(request: Request, response: Response, next: Ne
     };
     (request as AuthenticatedRequest).auth = auth;
 
-    // Sync Firebase user to MongoDB (creates user doc on first login)
-    await ensureUser(auth).catch(() => {
-      // Non-critical — don't block the request if user sync fails
+    await ensureUser(auth).catch((error) => {
+      console.error('Failed to sync authenticated user to MongoDB:', error);
     });
 
     next();

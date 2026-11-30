@@ -6,7 +6,7 @@ A multi-tenant SaaS foundation for academic writing assistance with:
 - a Node.js + Express backend for academic source search
 - Firebase Authentication for Google Sign-In
 - MongoDB persistence keyed to Firebase user IDs
-- Stripe subscription state and free lookup quota enforcement
+- Paystack subscription state and free lookup quota enforcement
 - SMTP-backed contact form delivery
 - automatic citation insertion after selected text
 - a live bibliography that reformats when the citation style changes
@@ -17,7 +17,7 @@ A multi-tenant SaaS foundation for academic writing assistance with:
 
 - Frontend: React, Vite, Tiptap, Citation.js
 - Backend: Node.js, Express
-- Academic sources: Semantic Scholar, Crossref, PubMed, Google Scholar
+- Academic sources: Semantic Scholar, Crossref, PubMed, OpenAlex
 
 ## Project structure
 
@@ -45,7 +45,7 @@ A multi-tenant SaaS foundation for academic writing assistance with:
 1. Write or upload a draft into the editor.
 2. Select a sentence or paragraph.
 3. The selection pop-up calls `GET /api/search?q=...`.
-4. The backend queries Semantic Scholar, Crossref, PubMed, and Google Scholar in parallel.
+4. The backend queries Semantic Scholar, Crossref, PubMed, and OpenAlex in parallel.
 5. The backend verifies the Firebase ID token and enforces the user's lookup entitlement.
 6. Picking a result inserts an inline citation token after the selected text.
 7. The bibliography updates instantly from centralized citation state.
@@ -123,7 +123,6 @@ Response:
 
 ## Notes
 
-- The search backend uses free/public academic sources and APIs.
-- Google Scholar search is best-effort and may be rate-limited by Google.
-- No premium features or paywalled integrations are required.
+- The search backend uses free/public academic APIs (Semantic Scholar, Crossref, PubMed, and OpenAlex).
+- No premium provider keys are required to run academic searches.
 - Existing inline citation labels are refreshed when the style changes.

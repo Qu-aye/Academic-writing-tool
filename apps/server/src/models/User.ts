@@ -6,8 +6,6 @@ export type SubscriptionStatus =
   | 'trialing'
   | 'past_due'
   | 'canceled'
-  | 'incomplete'
-  | 'unpaid'
   | 'none';
 
 const userSchema = new Schema(
@@ -23,11 +21,12 @@ const userSchema = new Schema(
     },
     paystackCustomerId: { type: String, index: true },
     paystackSubscriptionId: { type: String, index: true },
+    lastPaystackEventKey: { type: String },
     searchCount: { type: Number, default: 0 },
     searchCountResetAt: { type: Date },
     subscriptionStatus: {
       type: String,
-      enum: ['active', 'trialing', 'past_due', 'canceled', 'incomplete', 'unpaid', 'none'],
+      enum: ['active', 'trialing', 'past_due', 'canceled', 'none'],
       default: 'none',
       required: true,
     },

@@ -1,78 +1,189 @@
 import Cite from 'citation-js';
-import type { AcademicSource, AuthorName, CitationEntry, CitationStyle } from '../types';
+import type {
+  AcademicSource,
+  AuthorName,
+  CitationEntry,
+  CitationFilterBucket,
+  CitationStyle,
+} from '../types';
 
-const TEMPLATE_BY_STYLE: Record<CitationStyle, string> = {
-  apa: 'apa',
-  mla: 'modern-language-association',
-  vancouver: 'vancouver',
-  'harvard-ctr': 'harvard1',
-};
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}
+
+function normalizeDoi(doi?: string): string | undefined {
+  if (!doi) {
+    return undefined;
+  }
+  const normalized = doi.replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '').trim();
+  return normalized || undefined;
+}
 
 function normalizeFamilyName(author?: AuthorName): string {
   if (!author) {
     return 'Unknown';
   }
 
-  if (author.family) {
-    return author.family;
+  if (author.family?.trim()) {
+    return author.family.trim();
   }
 
-  if (author.literal) {
+  if (author.literal?.trim()) {
     const parts = author.literal.trim().split(/\s+/);
     return parts[parts.length - 1] ?? 'Unknown';
   }
 
-  return author.given ?? 'Unknown';
+  return author.given?.trim() || 'Unknown';
 }
 
-function buildAuthorListLabel(authors: AuthorName[]): string {
-  if (authors.length === 0) {
-    return 'Unknown';
+function getInitials(given?: string): string {
+  if (!given) {
+    return '';
   }
+  return given
+    .trim()
+    .split(/[\s-]+/)
+    .filter(Boolean)
+    .map((part) => `${part[0].toUpperCase()}.`)
+    .join(' ');
+}
 
-  if (authors.length === 1) {
-    return normalizeFamilyName(authors[0]);
+function formatSurnameInitials(author: AuthorName): string {
+  if (author.literal?.trim()) {
+    return author.literal.trim();
   }
+  const family = author.family?.trim() ?? '';
+  const initials = getInitials(author.given);
+  if (!family) {
+    return author.given?.trim() || 'Unknown';
+  }
+  return initials ? `${family}, ${initials}` : family;
+}
 
+function formatFullAuthorSurnameFirst(author: AuthorName): string {
+  if (author.literal?.trim()) {
+    return author.literal.trim();
+  }
+  const family = author.family?.trim() ?? '';
+  const given = author.given?.trim() ?? '';
+  if (!family) {
+    return given || 'Unknown';
+  }
+  return given ? `${family}, ${given}` : family;
+}
+
+function formatFullAuthorGivenFirst(author: AuthorName): string {
+  if (author.literal?.trim()) {
+    return author.literal.trim();
+  }
+  const family = author.family?.trim() ?? '';
+  const given = author.given?.trim() ?? '';
+  if (!family) {
+    return given || 'Unknown';
+  }
+  return given ? `${given} ${family}` : family;
+}
+
+function buildApaInTextLabel(authors: AuthorName[]): string {
+  if (authors.length === 0) return 'Unknown';
+  if (authors.length === 1) return normalizeFamilyName(authors[0]);
   if (authors.length === 2) {
     return `${normalizeFamilyName(authors[0])} & ${normalizeFamilyName(authors[1])}`;
   }
+  return `${normalizeFamilyName(authors[0])} et al.`;
+}
 
+function buildMlaInTextLabel(authors: AuthorName[]): string {
+  if (authors.length === 0) return 'Unknown';
+  if (authors.length === 1) return normalizeFamilyName(authors[0]);
+  if (authors.length === 2) {
+    return `${normalizeFamilyName(authors[0])} and ${normalizeFamilyName(authors[1])}`;
+  }
   return `${normalizeFamilyName(authors[0])} et al.`;
 }
 
 function buildHarvardInTextLabel(authors: AuthorName[]): string {
-  if (authors.length === 0) {
-    return 'Unknown';
-  }
-
+  if (authors.length === 0) return 'Unknown';
   if (authors.length === 1) {
     const singleAuthor = authors[0];
     return singleAuthor.literal?.trim() || normalizeFamilyName(singleAuthor);
   }
-
   if (authors.length === 2) {
     return `${normalizeFamilyName(authors[0])} and ${normalizeFamilyName(authors[1])}`;
   }
-
   if (authors.length === 3) {
     return `${normalizeFamilyName(authors[0])}, ${normalizeFamilyName(authors[1])} and ${normalizeFamilyName(authors[2])}`;
   }
-
   return `${normalizeFamilyName(authors[0])} et al.`;
 }
 
-function toCslJson(source: AcademicSource) {
+function formatMlaLocator(locator?: string): string {
+  if (!locator?.trim()) {
+    return '';
+  }
+  const trimmed = locator.trim();
+  const pageMatch = trimmed.match(/^pp?\.\s*(\d+(?:[-–]\d+)?)$/i);
+  if (pageMatch) {
+    return ` ${pageMatch[1]}`;
+  }
+  if (/^\d+(?:[-–]\d+)?$/.test(trimmed)) {
+    return ` ${trimmed}`;
+  }
+  return `, ${trimmed}`;
+}
+
+export function formatInlineCitation(
+  source: AcademicSource,
+  style: CitationStyle,
+  citationNumber?: number,
+  locator?: string,
+): string {
+  const normalizedLocator = locator?.trim();
+
+  if (style === 'vancouver') {
+    const num = citationNumber ?? '?';
+    return normalizedLocator ? `[${num}, ${normalizedLocator}]` : `[${num}]`;
+  }
+
+  if (style === 'mla') {
+    const authorLabel = buildMlaInTextLabel(source.authors);
+    return `(${authorLabel}${formatMlaLocator(normalizedLocator)})`;
+  }
+
+  if (style === 'harvard-ctr') {
+    const authorLabel = buildHarvardInTextLabel(source.authors);
+    const yearLabel = source.year ? `, ${source.year}` : '';
+    const locatorLabel = normalizedLocator ? `, ${normalizedLocator}` : '';
+    return `(${authorLabel}${yearLabel}${locatorLabel})`;
+  }
+
+  // APA 7th edition
+  const authorLabel = buildApaInTextLabel(source.authors);
+  const yearLabel = source.year ? `, ${source.year}` : ', n.d.';
+  const locatorLabel = normalizedLocator ? `, ${normalizedLocator}` : '';
+  return `(${authorLabel}${yearLabel}${locatorLabel})`;
+}
+
+function toCslJson(source: AcademicSource, fallbackId: string) {
+  const cleanDoi = normalizeDoi(source.doi);
   return {
-    id: source.id,
-    DOI: source.doi,
-    URL: source.url,
+    id: source.id || fallbackId,
+    DOI: cleanDoi,
+    URL: cleanDoi ? `https://doi.org/${cleanDoi}` : source.url,
     title: source.title,
-    author: source.authors.map((author) => ({
-      given: author.given,
-      family: author.family,
-      literal: author.literal,
-    })),
+    author:
+      source.authors.length > 0
+        ? source.authors.map((author) => ({
+            given: author.given,
+            family: author.family,
+            literal: author.literal,
+          }))
+        : [{ literal: 'Unknown' }],
     issued: source.year
       ? {
           'date-parts': [[source.year]],
@@ -83,131 +194,177 @@ function toCslJson(source: AcademicSource) {
   };
 }
 
-export function formatInlineCitation(
-  source: AcademicSource,
-  style: CitationStyle,
-  citationNumber?: number,
-  locator?: string,
-): string {
-  if (style === 'vancouver') {
-    return locator ? `[${citationNumber ?? '?'}${locator ? `, ${locator}` : ''}]` : `[${citationNumber ?? '?'}]`;
-  }
-
-  if (style === 'mla') {
-    return locator ? `[${buildAuthorListLabel(source.authors)}${locator ? `, ${locator}` : ''}]` : `[${buildAuthorListLabel(source.authors)}]`;
-  }
-
-  if (style === 'harvard-ctr') {
-    const authorLabel = buildHarvardInTextLabel(source.authors);
-    const yearLabel = source.year ? `, ${source.year}` : '';
-    const locatorLabel = locator ? `, ${locator}` : '';
-    return `(${authorLabel}${yearLabel}${locatorLabel})`;
-  }
-
-  const authorLabel = buildAuthorListLabel(source.authors);
-  const yearLabel = source.year ? `, ${source.year}` : '';
-  const locatorLabel = locator ? `, ${locator}` : '';
-  return `[${authorLabel}${yearLabel}${locatorLabel}]`;
+function sortEntriesAlphabetically(entries: CitationEntry[]): CitationEntry[] {
+  return [...entries].sort((left, right) => {
+    const leftName = normalizeFamilyName(left.source.authors[0]);
+    const rightName = normalizeFamilyName(right.source.authors[0]);
+    const nameCompare = leftName.localeCompare(rightName, 'en', { sensitivity: 'base' });
+    if (nameCompare !== 0) {
+      return nameCompare;
+    }
+    const yearCompare = (left.source.year ?? 0) - (right.source.year ?? 0);
+    if (yearCompare !== 0) {
+      return yearCompare;
+    }
+    return left.source.title.localeCompare(right.source.title, 'en', { sensitivity: 'base' });
+  });
 }
 
-function renderSourceMetadata(source: AcademicSource): string {
-	const metadata: string[] = [];
+function formatHarvardEntryHtml(source: AcademicSource): string {
+  const authors = source.authors;
+  let authorText = 'Unknown';
+  if (authors.length === 1) {
+    authorText = formatSurnameInitials(authors[0]);
+  } else if (authors.length === 2) {
+    authorText = `${formatSurnameInitials(authors[0])} and ${formatSurnameInitials(authors[1])}`;
+  } else if (authors.length === 3) {
+    authorText = `${formatSurnameInitials(authors[0])}, ${formatSurnameInitials(authors[1])} and ${formatSurnameInitials(authors[2])}`;
+  } else if (authors.length > 3) {
+    authorText = `${formatSurnameInitials(authors[0])} et al.`;
+  }
 
-	if (source.provider) {
-		metadata.push(`<span class="bibliography-meta-item"><strong>Database:</strong> ${escapeHtml(source.provider)}</span>`);
-	}
+  const yearText = source.year ? String(source.year) : 'n.d.';
+  const titleText = escapeHtml(source.title.trim().replace(/\.$/, ''));
+  const containerText = source.containerTitle ? escapeHtml(source.containerTitle.trim()) : '';
+  const cleanDoi = normalizeDoi(source.doi);
+  const link = cleanDoi ? `https://doi.org/${cleanDoi}` : source.url?.trim();
 
-	if (source.abstract) {
-		metadata.push(
-			`<span class="bibliography-meta-item"><strong>Abstract:</strong> ${escapeHtml(source.abstract)}</span>`,
-		);
-	}
-
-	if (source.doi) {
-		metadata.push(
-			`<span class="bibliography-meta-item"><strong>DOI:</strong> <a href="https://doi.org/${escapeHtml(source.doi)}" target="_blank" rel="noopener noreferrer">${escapeHtml(source.doi)}</a></span>`,
-		);
-	}
-
-	if (source.url) {
-		metadata.push(
-			`<span class="bibliography-meta-item"><strong>URL:</strong> <a href="${escapeHtml(source.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(source.url)}</a></span>`,
-		);
-	}
-
-	if (source.pubmedId) {
-		metadata.push(
-			`<span class="bibliography-meta-item"><strong>PubMed ID:</strong> ${escapeHtml(source.pubmedId)}</span>`,
-		);
-	}
-
-	if (source.semanticScholarId) {
-		metadata.push(
-			`<span class="bibliography-meta-item"><strong>Semantic Scholar ID:</strong> ${escapeHtml(source.semanticScholarId)}</span>`,
-		);
-	}
-
-	if (metadata.length === 0) {
-		return '';
-	}
-
-	return `<div class="bibliography-source-metadata">${metadata.join('')}</div>`;
+  const segments = [`${escapeHtml(authorText)} (${yearText}) '${titleText}'`];
+  if (containerText) {
+    segments.push(`<i>${containerText}</i>`);
+  }
+  const base = `${segments.join(', ')}.`;
+  return link ? `${base} Available at: ${escapeHtml(link)}.` : base;
 }
 
-function escapeHtml(value: string): string {
-	return value
-		.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;')
-		.replace(/"/g, '&quot;')
-		.replace(/'/g, '&#039;');
+function formatMlaEntryHtml(source: AcademicSource): string {
+  const authors = source.authors;
+  let authorText = 'Unknown';
+  if (authors.length === 1) {
+    authorText = formatFullAuthorSurnameFirst(authors[0]);
+  } else if (authors.length === 2) {
+    authorText = `${formatFullAuthorSurnameFirst(authors[0])}, and ${formatFullAuthorGivenFirst(authors[1])}`;
+  } else if (authors.length > 2) {
+    authorText = `${formatFullAuthorSurnameFirst(authors[0])}, et al.`;
+  }
+
+  const authorEnded = authorText.endsWith('.') ? authorText : `${authorText}.`;
+  const titleText = escapeHtml(source.title.trim().replace(/\.$/, ''));
+  const containerText = source.containerTitle ? escapeHtml(source.containerTitle.trim()) : '';
+  const yearText = source.year ? String(source.year) : '';
+  const cleanDoi = normalizeDoi(source.doi);
+  const link = cleanDoi ? `https://doi.org/${cleanDoi}` : source.url?.trim();
+
+  const tailParts: string[] = [];
+  if (containerText) tailParts.push(`<i>${containerText}</i>`);
+  if (yearText) tailParts.push(yearText);
+  if (link) tailParts.push(escapeHtml(link));
+
+  if (tailParts.length === 0) {
+    return `${escapeHtml(authorEnded)} "${titleText}."`;
+  }
+  return `${escapeHtml(authorEnded)} "${titleText}." ${tailParts.join(', ')}.`;
 }
 
 export function formatBibliography(entries: CitationEntry[], style: CitationStyle): string {
-	if (entries.length === 0) {
-		return '<p class="bibliography-empty">Add citations to build your bibliography.</p>';
-	}
+  if (entries.length === 0) {
+    return '<p class="bibliography-empty">Add citations to build your bibliography.</p>';
+  }
 
-	const formatted = entries
-		.map((entry) => {
-			const cite = new Cite([toCslJson(entry.source)]);
+  if (style === 'harvard-ctr' || style === 'mla') {
+    const sorted = sortEntriesAlphabetically(entries);
+    const itemsHtml = sorted
+      .map((entry) => {
+        const inner =
+          style === 'harvard-ctr'
+            ? formatHarvardEntryHtml(entry.source)
+            : formatMlaEntryHtml(entry.source);
+        return `<div data-csl-entry-id="${escapeHtml(entry.id)}" class="csl-entry">${inner}</div>`;
+      })
+      .join('');
+    return `<div class="csl-bib-body">${itemsHtml}</div>`;
+  }
 
-			const entryHtml = cite.format('bibliography', {
-				format: 'html',
-				template: TEMPLATE_BY_STYLE[style],
-				lang: 'en-US',
-			});
+  // APA & Vancouver use Citation.js with the full entry list so sorting / numbering works globally
+  const template = style === 'vancouver' ? 'vancouver' : 'apa';
+  try {
+    const cslItems = entries.map((entry) => toCslJson(entry.source, entry.id));
+    const cite = new Cite(cslItems);
+    return cite.format('bibliography', {
+      format: 'html',
+      template,
+      lang: 'en-US',
+    });
+  } catch {
+    const fallbackEntries = entries
+      .map((entry, index) => {
+        const inner = formatHarvardEntryHtml(entry.source);
+        const prefix = style === 'vancouver' ? `${index + 1}. ` : '';
+        return `<div data-csl-entry-id="${escapeHtml(entry.id)}" class="csl-entry">${prefix}${inner}</div>`;
+      })
+      .join('');
+    return `<div class="csl-bib-body">${fallbackEntries}</div>`;
+  }
+}
 
-			const authorBlock = entry.source.authors
-				.map((author) => `${author.given ?? ''} ${author.family ?? author.literal ?? ''}`.trim())
-				.filter(Boolean)
-				.join(', ');
+export function computeYearBuckets(sources: AcademicSource[]): CitationFilterBucket[] {
+  const years = sources
+    .map((source) => source.year)
+    .filter((year): year is number => typeof year === 'number');
 
-			if (!authorBlock) {
-				return entryHtml;
-			}
+  if (years.length === 0) {
+    return [{ label: 'All years', minYear: 0, maxYear: 9999 }];
+  }
 
-			const normalizedAuthorBlock = authorBlock.replace(/\.\s+/g, '. ').replace(/\s+/g, ' ').trim();
-			const etAlPattern = new RegExp(`et al\\.?`, 'gi');
-			const expanded = entryHtml.replace(etAlPattern, normalizedAuthorBlock);
+  const minYear = Math.min(...years);
+  const maxYear = Math.max(...years);
+  const range = maxYear - minYear;
 
-			if (expanded === entryHtml) {
-				return expanded;
-			}
+  if (range <= 5) {
+    return [{ label: 'All years', minYear, maxYear }];
+  }
 
-			const closingTagIndex = expanded.lastIndexOf('</span>');
-			if (closingTagIndex >= 0) {
-				return `${expanded.slice(0, closingTagIndex)}${normalizedAuthorBlock}${expanded.slice(closingTagIndex)}`;
-			}
+  const bucketSize = Math.ceil(range / 3);
+  const buckets: CitationFilterBucket[] = [{ label: 'All years', minYear, maxYear }];
+  let start = minYear;
+  while (start <= maxYear) {
+    const end = Math.min(start + bucketSize - 1, maxYear);
+    buckets.push({
+      label: `${start}–${end}`,
+      minYear: start,
+      maxYear: end,
+    });
+    start = end + 1;
+  }
+  return buckets;
+}
 
-			return `${expanded}${normalizedAuthorBlock}`;
-		})
-		.join('');
+export function formatSearchPreviewBibliography(
+  sources: AcademicSource[],
+  style: CitationStyle,
+  yearBucketLabel?: string,
+): string {
+  const normalizedFilter = yearBucketLabel?.trim();
+  const filtered =
+    normalizedFilter && normalizedFilter.toLowerCase() !== 'all years'
+      ? sources.filter((source) => {
+          if (!source.year) return false;
+          const match = normalizedFilter.match(/(\d{4})[–\-](\d{4})/);
+          if (!match) return true;
+          const [, min, max] = match;
+          return source.year >= Number(min) && source.year <= Number(max);
+        })
+      : sources;
 
-	const metadataBlocks = entries
-		.map((entry) => renderSourceMetadata(entry.source))
-		.filter(Boolean)
-		.join('');
+  if (filtered.length === 0) {
+    return '';
+  }
 
-	return `${formatted}${metadataBlocks}`;
+  const entries: CitationEntry[] = filtered.map((source, index) => ({
+    id: `${source.provider}-${source.id}-${index}`,
+    source,
+    insertedAt: index,
+  }));
+
+  return formatBibliography(entries, style);
 }

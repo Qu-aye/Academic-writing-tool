@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { AcademicSource, AuthorName } from '../types.js';
 
 type SemanticScholarPaper = {
@@ -61,7 +62,8 @@ function decodeHtmlEntities(value?: string) {
 }
 
 function cleanText(value?: string) {
-  return decodeHtmlEntities(stripHtmlTags(value)).replace(/\s+/g, ' ').trim();
+  const cleaned = decodeHtmlEntities(stripHtmlTags(value)).replace(/\s+/g, ' ').trim();
+  return cleaned || undefined;
 }
 
 function parseAuthorName(name?: string): AuthorName {
@@ -119,36 +121,6 @@ async function fetchJson<T>(url: string): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-async function fetchText(url: string): Promise<string> {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), PROVIDER_TIMEOUT_MS);
-  let response: Response;
-
-  try {
-    response = await fetch(url, {
-      headers: {
-        Accept: 'text/html,application/xhtml+xml',
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 academic-writing-assistant/1.0',
-      },
-      signal: controller.signal,
-    }).catch((error) => {
-      if (controller.signal.aborted) {
-        throw new Error(`Request timed out after ${PROVIDER_TIMEOUT_MS}ms`);
-      }
-      throw error;
-    });
-  } finally {
-    clearTimeout(timeoutId);
-  }
-
-  if (!response.ok) {
-    throw new Error(`Request failed: ${response.status}`);
-  }
-
-  return response.text();
-}
-
 export async function searchSemanticScholar(query: string, limit = 4): Promise<AcademicSource[]> {
   const url =
     `https://api.semanticscholar.org/graph/v1/paper/search?query=${encodeURIComponent(query)}` +
@@ -159,13 +131,13 @@ export async function searchSemanticScholar(query: string, limit = 4): Promise<A
   return (data.data ?? []).map((paper) => ({
     id: paper.externalIds?.DOI ?? paper.paperId,
     provider: 'semantic-scholar',
-    title: paper.title,
+    title: cleanText(paper.title) ?? 'Untitled result',
     authors: (paper.authors ?? []).map((author) => parseAuthorName(author.name)),
     year: paper.year,
-    containerTitle: paper.venue,
+    containerTitle: cleanText(paper.venue),
     doi: paper.externalIds?.DOI,
     url: paper.url,
-    abstract: paper.abstract,
+    abstract: cleanText(paper.abstract),
     semanticScholarId: paper.paperId,
   }));
 }
@@ -178,19 +150,19 @@ export async function searchCrossref(query: string, limit = 4): Promise<Academic
   const data = await fetchJson<{ message?: CrossrefMessage }>(url);
 
   return (data.message?.items ?? []).map((item) => ({
-    id: item.DOI ?? item.URL ?? item.title?.[0] ?? crypto.randomUUID(),
+    id: item.DOI ?? item.URL ?? item.title?.[0] ?? randomUUID(),
     provider: 'crossref',
-    title: item.title?.[0] ?? 'Untitled result',
+    title: cleanText(item.title?.[0]) ?? 'Untitled result',
     authors: (item.author ?? []).map((author) => ({
       given: author.given,
       family: author.family,
       literal: author.name,
     })),
     year: item.issued?.['date-parts']?.[0]?.[0],
-    containerTitle: item['container-title']?.[0],
+    containerTitle: cleanText(item['container-title']?.[0]),
     doi: item.DOI,
     url: item.URL,
-    abstract: item.abstract,
+    abstract: cleanText(item.abstract),
   }));
 }
 
@@ -219,10 +191,10 @@ export async function searchPubMed(query: string, limit = 4): Promise<AcademicSo
       return {
         id: doi ?? item.uid,
         provider: 'pubmed',
-        title: item.title ?? 'Untitled result',
+        title: cleanText(item.title) ?? 'Untitled result',
         authors: (item.authors ?? []).map((author) => parseAuthorName(author.name)),
         year: inferYear(item.pubdate),
-        containerTitle: item.fulljournalname,
+        containerTitle: cleanText(item.fulljournalname),
         doi,
         url: `https://pubmed.ncbi.nlm.nih.gov/${item.uid}/`,
         pubmedId: item.uid,
@@ -241,9 +213,35 @@ type OpenAlexWork = {
     source?: { display_name?: string };
   };
   doi?: string;
-  primary_location_display_name?: string;
   abstract_inverted_index?: Record<string, number[]>;
 };
+
+function reconstructOpenAlexAbstract(invertedIndex?: Record<string, number[]>): string | undefined {
+  if (!invertedIndex) {
+    return undefined;
+  }
+
+  const tokens: Array<{ position: number; word: string }> = [];
+  for (const [word, positions] of Object.entries(invertedIndex)) {
+    for (const position of positions) {
+      tokens.push({ position, word });
+    }
+  }
+
+  if (tokens.length === 0) {
+    return undefined;
+  }
+
+  tokens.sort((left, right) => left.position - right.position);
+  return cleanText(tokens.map((token) => token.word).join(' '));
+}
+
+function normalizeDoi(doi?: string): string | undefined {
+  if (!doi) {
+    return undefined;
+  }
+  return doi.replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '').trim() || undefined;
+}
 
 export async function searchOpenAlex(query: string, limit = 4): Promise<AcademicSource[]> {
   const url =
@@ -252,22 +250,20 @@ export async function searchOpenAlex(query: string, limit = 4): Promise<Academic
 
   const data = await fetchJson<{ results?: OpenAlexWork[] }>(url);
 
-  return (data.results ?? []).map((work) => ({
-    id: work.doi ?? work.id,
-    provider: 'openalex' as const,
-    title: work.title ?? 'Untitled result',
-    authors: (work.authorships ?? []).map((a) => parseAuthorName(a.author.display_name)),
-    year: work.publication_year,
-    containerTitle: work.primary_location?.source?.display_name,
-    doi: work.doi,
-    url: work.doi ? `https://doi.org/${work.doi}` : work.id,
-    abstract: work.abstract_inverted_index
-      ? Object.entries(work.abstract_inverted_index)
-          .sort(([, a], [, b]) => a[0] - b[0])
-          .map(([word]) => word)
-          .join(' ')
-      : undefined,
-  }));
+  return (data.results ?? []).map((work) => {
+    const cleanDoi = normalizeDoi(work.doi);
+    return {
+      id: cleanDoi ?? work.id,
+      provider: 'openalex' as const,
+      title: cleanText(work.title) ?? 'Untitled result',
+      authors: (work.authorships ?? []).map((a) => parseAuthorName(a.author.display_name)),
+      year: work.publication_year,
+      containerTitle: cleanText(work.primary_location?.source?.display_name),
+      doi: cleanDoi,
+      url: cleanDoi ? `https://doi.org/${cleanDoi}` : work.id,
+      abstract: reconstructOpenAlexAbstract(work.abstract_inverted_index),
+    };
+  });
 }
 
 export async function searchAcademicSources(query: string): Promise<AcademicSource[]> {

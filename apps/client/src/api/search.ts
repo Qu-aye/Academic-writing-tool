@@ -62,6 +62,9 @@ export async function generateCitation(
 ): Promise<CitationResponse> {
   const response = await apiRequest('/api/search/citation', {
     method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
     signal,
     getIdToken,
     body: JSON.stringify({ query: query.trim(), style, yearFilter }),
