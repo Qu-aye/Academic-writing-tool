@@ -59,10 +59,17 @@ export function createApp() {
   app.use(cors(buildCorsOptions()));
 
   // Paystack signs the exact raw payload, so this route must be mounted with a
-  // raw body parser before express.json() runs.
-  app.post(
+  // raw body parser before express.json() runs. The verify callback captures the
+  // untouched bytes for HMAC verification.
+  app.use(
     '/api/webhooks/paystack',
-    express.raw({ type: '*/*', limit: '1mb' }),
+    express.raw({
+      type: '*/*',
+      limit: '1mb',
+      verify: (request, _response, buffer) => {
+        (request as { rawBody?: Buffer }).rawBody = buffer;
+      },
+    }),
     paystackWebhookRouter,
   );
   app.use('/api/webhooks/paystack/checkout', requireAuth, paystackCheckoutRouter);

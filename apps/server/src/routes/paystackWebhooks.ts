@@ -154,11 +154,14 @@ paystackWebhookRouter.post('/', async (request, response) => {
     return;
   }
 
-  const rawBody = Buffer.isBuffer(request.body)
-    ? request.body
-    : Buffer.from(
-        typeof request.body === 'string' ? request.body : JSON.stringify(request.body ?? {}),
-      );
+  const capturedRawBody = (request as { rawBody?: Buffer }).rawBody;
+  const rawBody = capturedRawBody
+    ? capturedRawBody
+    : Buffer.isBuffer(request.body)
+      ? request.body
+      : Buffer.from(
+          typeof request.body === 'string' ? request.body : JSON.stringify(request.body ?? {}),
+        );
 
   const signature = request.headers['x-paystack-signature'];
 
