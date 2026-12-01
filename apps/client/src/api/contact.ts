@@ -16,6 +16,7 @@ export async function sendContactMessage(payload: ContactPayload) {
   });
 
   if (!response.ok) {
-    throw new Error(`Contact request failed with status ${response.status}`);
+    const errorBody = (await response.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(errorBody?.error ?? `Contact request failed with status ${response.status}`);
   }
 }

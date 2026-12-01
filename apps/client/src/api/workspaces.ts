@@ -78,3 +78,20 @@ export async function removeWorkspaceMember(
 
   return response.json() as Promise<{ workspace: Workspace }>;
 }
+
+export async function deleteWorkspace(
+  workspaceId: string,
+  options: AuthOptions = {},
+) {
+  const response = await apiRequest(
+    `/api/workspaces/${encodeURIComponent(workspaceId)}`,
+    {
+      method: 'DELETE',
+      getIdToken: options.getIdToken,
+    },
+  );
+
+  if (!response.ok) {
+    throw new Error(`Workspace delete failed with status ${response.status}`);
+  }
+}

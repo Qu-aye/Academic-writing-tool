@@ -4,8 +4,9 @@ export type UserProfile = {
   email: string;
   displayName: string;
   subscriptionTier: 'free' | 'premium' | 'team';
-  subscriptionStatus: 'active' | 'trialing' | 'past_due' | 'canceled' | 'incomplete' | 'unpaid' | 'none';
+  subscriptionStatus: 'active' | 'trialing' | 'past_due' | 'canceled' | 'none';
   searchCount: number;
+  searchLimit?: number;
   searchCountResetAt: string | null;
 };
 

@@ -92,6 +92,15 @@ function parseHtmlDocument(html: string) {
   return parser.parseFromString(`<article>${html}</article>`, 'text/html');
 }
 
+function escapeHtmlText(value: string) {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function collectRichBlocks(html: string) {
   const document = parseHtmlDocument(html);
   const container = document.querySelector('article');
@@ -104,6 +113,15 @@ function collectRichBlocks(html: string) {
 
   const appendElement = (element: Element) => {
     const tag = element.tagName.toLowerCase();
+
+    // Unwrap CSL bibliography containers so each reference becomes its own paragraph
+    if (
+      element.classList.contains('csl-bib-body') ||
+      (tag === 'div' && element.querySelector(':scope > .csl-entry'))
+    ) {
+      Array.from(element.children).forEach(appendElement);
+      return;
+    }
 
     if (tag === 'ul' || tag === 'ol') {
       Array.from(element.children).forEach((child, index) => {
@@ -149,6 +167,10 @@ function extractBlocks(html: string) {
 function extractBibliographyEntries(html: string) {
   const parser = new DOMParser();
   const document = parser.parseFromString(html, 'text/html');
+  if (document.querySelector('.bibliography-empty')) {
+    return [];
+  }
+
   const entries = Array.from(document.querySelectorAll('.csl-entry'))
     .map((entry) => normalizeText(entry.textContent ?? ''))
     .filter(Boolean);
@@ -161,11 +183,12 @@ function extractBibliographyEntries(html: string) {
 }
 
 function buildHtmlDocument(title: string, bodyHtml: string, bibliographyHtml: string) {
+  const safeTitle = escapeHtmlText(title);
   return `<!doctype html>
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <title>${title}</title>
+    <title>${safeTitle}</title>
     <style>
       body {
         color: #1f1c16;
@@ -179,7 +202,7 @@ function buildHtmlDocument(title: string, bodyHtml: string, bibliographyHtml: st
         font-family: Georgia, "Times New Roman", serif;
       }
 
-      h1, h2 {
+      h1, h2, h3, h4, h5, h6 {
         font-weight: 700;
       }
 
@@ -191,6 +214,11 @@ function buildHtmlDocument(title: string, bodyHtml: string, bibliographyHtml: st
 
       .csl-entry {
         margin-bottom: 1rem;
+      }
+
+      .csl-left-margin,
+      .csl-right-inline {
+        display: inline;
       }
     </style>
   </head>
@@ -337,10 +365,29 @@ function collectDocxRuns(node: Node, format: InlineFormat = {}): TextRun[] {
   return Array.from(element.childNodes).flatMap((child) => collectDocxRuns(child, nextFormat));
 }
 
+function docxHeadingLevelForTag(tag: string) {
+  switch (tag) {
+    case 'h1':
+      return HeadingLevel.HEADING_1;
+    case 'h2':
+      return HeadingLevel.HEADING_2;
+    case 'h3':
+      return HeadingLevel.HEADING_3;
+    case 'h4':
+      return HeadingLevel.HEADING_4;
+    case 'h5':
+      return HeadingLevel.HEADING_5;
+    case 'h6':
+      return HeadingLevel.HEADING_6;
+    default:
+      return undefined;
+  }
+}
+
 function richBlockToDocxParagraph(block: RichBlock) {
   const element = block.element as HTMLElement;
   const alignment = element.style.getPropertyValue('text-align');
-  const isHeading = /^h[1-6]$/.test(block.tag);
+  const headingLevel = docxHeadingLevelForTag(block.tag);
   const children = collectDocxRuns(block.element);
 
   if (block.listPrefix) {
@@ -349,7 +396,7 @@ function richBlockToDocxParagraph(block: RichBlock) {
 
   return new Paragraph({
     children: children.length ? children : [new TextRun('')],
-    heading: isHeading ? HeadingLevel.HEADING_1 : undefined,
+    heading: headingLevel,
     alignment:
       alignment === 'center'
         ? AlignmentType.CENTER
@@ -452,6 +499,11 @@ async function exportAsPdf(title: string, bodyHtml: string, bibliographyHtml: st
       .pdf-export-root .csl-entry {
         margin-bottom: 1rem;
       }
+
+      .pdf-export-root .csl-left-margin,
+      .pdf-export-root .csl-right-inline {
+        display: inline;
+      }
     </style>
     <main class="pdf-export-root">
       ${bodyHtml}
@@ -477,18 +529,21 @@ async function exportAsPdf(title: string, bodyHtml: string, bibliographyHtml: st
   }
 }
 
-function exportAsText(title: string, bodyHtml: string, bibliographyHtml: string, fileName: string) {
+function exportAsText(_title: string, bodyHtml: string, bibliographyHtml: string, fileName: string) {
   const body = extractBlocks(bodyHtml).join('\n\n');
-  const bibliography = extractBibliographyEntries(bibliographyHtml).join('\n\n');
+  const entries = extractBibliographyEntries(bibliographyHtml);
+  const bibliography = entries.length > 0 ? entries.join('\n\n') : 'No citations added.';
   const content = `${body}\n\n\f\nBibliography\n\n${bibliography}`;
   downloadBlob(new Blob([content], { type: 'text/plain;charset=utf-8' }), fileName);
 }
 
-function exportAsMarkdown(title: string, bodyHtml: string, bibliographyHtml: string, fileName: string) {
+function exportAsMarkdown(_title: string, bodyHtml: string, bibliographyHtml: string, fileName: string) {
   const body = extractBlocks(bodyHtml).join('\n\n');
-  const bibliography = extractBibliographyEntries(bibliographyHtml)
-    .map((entry) => `- ${entry}`)
-    .join('\n');
+  const entries = extractBibliographyEntries(bibliographyHtml);
+  const bibliography =
+    entries.length > 0
+      ? entries.map((entry) => `- ${entry}`).join('\n')
+      : 'No citations added.';
   const content = `${body}\n\n\f\n## Bibliography\n\n${bibliography}`;
   downloadBlob(new Blob([content], { type: 'text/markdown;charset=utf-8' }), fileName);
 }

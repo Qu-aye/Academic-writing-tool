@@ -1,120 +1,109 @@
-import { Extension, Mark } from '@tiptap/core';
+import { Mark, mergeAttributes } from '@tiptap/core';
 import BoldExtension from '@tiptap/extension-bold';
 import Heading from '@tiptap/extension-heading';
 import ItalicExtension from '@tiptap/extension-italic';
 import Paragraph from '@tiptap/extension-paragraph';
-import UnderlineExtension from '@tiptap/extension-underline';
 
-// 1. Export Underline (preserves style attribute)
-export const Underline = UnderlineExtension.extend({
+const styleAttributeConfig = {
+  style: {
+    default: null,
+    parseHTML: (element: HTMLElement) => element.getAttribute('style'),
+    renderHTML: (attributes: Record<string, unknown>) => {
+      if (!attributes.style) {
+        return {};
+      }
+      return { style: attributes.style };
+    },
+  },
+};
+
+// 1. Native TipTap v2 Underline mark that preserves inline style attributes
+export const Underline = Mark.create({
+  name: 'underline',
+
   addAttributes() {
     return {
-      ...this.parent?.(),
-      style: {
-        default: null,
-        parseHTML: (element) => element.getAttribute('style'),
-        renderHTML: (attributes) => {
-          if (!attributes.style) {
-            return {};
-          }
-          return { style: attributes.style };
-        },
+      ...styleAttributeConfig,
+    };
+  },
+
+  parseHTML() {
+    return [
+      { tag: 'u' },
+      {
+        style: 'text-decoration',
+        consuming: false,
+        getAttrs: (style) => (typeof style === 'string' && style.includes('underline') ? {} : false),
       },
+    ];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return ['u', mergeAttributes(HTMLAttributes), 0];
+  },
+
+  addKeyboardShortcuts() {
+    return {
+      'Mod-u': () => this.editor.commands.toggleMark(this.name),
+      'Mod-U': () => this.editor.commands.toggleMark(this.name),
     };
   },
 });
 
-// 2. Export Bold that preserves style attribute
+// 2. Bold that preserves style attribute
 export const StyledBold = BoldExtension.extend({
   addAttributes() {
     return {
       ...this.parent?.(),
-      style: {
-        default: null,
-        parseHTML: (element) => element.getAttribute('style'),
-        renderHTML: (attributes) => {
-          if (!attributes.style) {
-            return {};
-          }
-          return { style: attributes.style };
-        },
-      },
+      ...styleAttributeConfig,
     };
   },
 });
 
-// 3. Export Italic that preserves style attribute
+// 3. Italic that preserves style attribute
 export const StyledItalic = ItalicExtension.extend({
   addAttributes() {
     return {
       ...this.parent?.(),
-      style: {
-        default: null,
-        parseHTML: (element) => element.getAttribute('style'),
-        renderHTML: (attributes) => {
-          if (!attributes.style) {
-            return {};
-          }
-          return { style: attributes.style };
-        },
-      },
+      ...styleAttributeConfig,
     };
   },
 });
 
-// 4. Export Styled Heading (preserves style attribute)
+// 4. Styled Heading (preserves heading level h1-h6 and style attribute)
 export const StyledHeading = Heading.extend({
   addAttributes() {
     return {
       ...this.parent?.(),
-      style: {
-        default: null,
-        parseHTML: (element) => element.getAttribute('style'),
-        renderHTML: (attributes) => {
-          if (!attributes.style) {
-            return {};
-          }
-          return { style: attributes.style };
-        },
-      },
+      ...styleAttributeConfig,
     };
   },
-  renderHTML({ HTMLAttributes }) {
+  renderHTML({ node, HTMLAttributes }) {
+    const level = Number(node.attrs.level ?? 1);
     return [
-      `h${HTMLAttributes.level ?? 1}`,
-      {
-        ...HTMLAttributes,
-        class: `text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50 ${HTMLAttributes.class ?? ''}`.trim(),
-      },
+      `h${level}`,
+      mergeAttributes(this.options.HTMLAttributes, HTMLAttributes, {
+        class: `editor-heading editor-heading--h${level}`,
+      }),
       0,
     ];
   },
 });
 
-// 5. Export Styled Paragraph (preserves style attribute)
+// 5. Styled Paragraph (preserves style attribute)
 export const StyledParagraph = Paragraph.extend({
   addAttributes() {
     return {
       ...this.parent?.(),
-      style: {
-        default: null,
-        parseHTML: (element) => element.getAttribute('style'),
-        renderHTML: (attributes) => {
-          if (!attributes.style) {
-            return {};
-          }
-          return { style: attributes.style };
-        },
-      },
+      ...styleAttributeConfig,
     };
   },
   renderHTML({ HTMLAttributes }) {
     return [
       'p',
-      {
-        ...HTMLAttributes,
-        class: `leading-7 text-slate-700 dark:text-slate-300 ${HTMLAttributes.class ?? ''}`.trim(),
-      },
+      mergeAttributes(this.options.HTMLAttributes, HTMLAttributes, {
+        class: 'editor-paragraph',
+      }),
       0,
     ];
   },
@@ -127,16 +116,7 @@ export const FontStyle = Mark.create({
 
   addAttributes() {
     return {
-      style: {
-        default: null,
-        parseHTML: (element) => element.getAttribute('style'),
-        renderHTML: (attributes) => {
-          if (!attributes.style) {
-            return {};
-          }
-          return { style: attributes.style };
-        },
-      },
+      ...styleAttributeConfig,
     };
   },
 
@@ -146,7 +126,6 @@ export const FontStyle = Mark.create({
         tag: 'span[style]',
         getAttrs: (element) => {
           const style = (element as HTMLElement).getAttribute('style');
-          // Only capture spans that have font-related styles (not arbitrary spans)
           if (!style) {
             return false;
           }
@@ -159,9 +138,4 @@ export const FontStyle = Mark.create({
   renderHTML({ HTMLAttributes }) {
     return ['span', HTMLAttributes, 0];
   },
-});
-
-// 7. Export Inline Text Style extension (registers the fontStyle mark globally)
-export const InlineTextStyle = Extension.create({
-  name: 'inlineTextStyle',
 });

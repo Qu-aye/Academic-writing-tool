@@ -1,10 +1,13 @@
 import { Router } from 'express';
+import mongoose from 'mongoose';
 import multer from 'multer';
 import { z } from 'zod';
+import { asyncHandler } from '../middleware/asyncHandler.js';
 import { getAuth } from '../middleware/auth.js';
 import { DocumentModel } from '../models/Document.js';
 import { WorkspaceModel, type WorkspaceRole } from '../models/Workspace.js';
 import { parseUploadedDocument } from '../services/documentParsing.js';
+import { sanitizeHtmlFragment } from '../services/htmlSanitizer.js';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -15,13 +18,17 @@ const upload = multer({
 
 export const documentsRouter = Router();
 
+const MAX_BODY_HTML_LENGTH = 2_000_000;
+
 const documentStateSchema = z.object({
   title: z.string().trim().min(1).max(200),
-  bodyHtml: z.string().min(1),
-  citationStyle: z.string().trim().min(1).default('harvard-ctr'),
-  citations: z.array(z.unknown()).default([]),
+  bodyHtml: z.string().min(1).max(MAX_BODY_HTML_LENGTH),
+  citationStyle: z.enum(['harvard-ctr', 'apa', 'mla', 'vancouver']).default('harvard-ctr'),
+  citations: z.array(z.record(z.string(), z.unknown())).max(500).default([]),
   workspaceId: z.string().trim().min(1).optional(),
 });
+
+const documentUpdateSchema = documentStateSchema.omit({ workspaceId: true }).partial();
 
 function canWrite(role: WorkspaceRole) {
   return role === 'owner' || role === 'editor';
@@ -42,160 +49,211 @@ async function getAccessibleWorkspaceIds(userId: string) {
   return workspaces.map((workspace) => workspace.workspaceId);
 }
 
-documentsRouter.post('/parse', upload.single('document'), async (request, response) => {
-  const file = request.file;
+documentsRouter.post(
+  '/parse',
+  upload.single('document'),
+  asyncHandler(async (request, response) => {
+    const file = request.file;
 
-  if (!file) {
-    response.status(400).json({
-      error: 'Please upload a document file.',
-    });
-    return;
-  }
-
-  try {
-    const parsed = await parseUploadedDocument({
-      originalname: file.originalname,
-      mimetype: file.mimetype,
-      buffer: file.buffer,
-    });
-
-    response.json({
-      fileName: file.originalname,
-      fileType: parsed.format,
-      html: parsed.html,
-    });
-  } catch (error) {
-    const message =
-      error instanceof Error ? error.message : 'Unable to parse the uploaded document.';
-
-    response.status(400).json({
-      error: message,
-    });
-  }
-});
-
-documentsRouter.post('/', async (request, response) => {
-  const auth = getAuth(request);
-  const parsed = documentStateSchema.safeParse(request.body);
-
-  if (!parsed.success) {
-    response.status(400).json({ error: 'Please provide a valid document payload.' });
-    return;
-  }
-
-  if (parsed.data.workspaceId) {
-    const role = await getWorkspaceRole(parsed.data.workspaceId, auth.uid);
-
-    if (!role || !canWrite(role)) {
-      response.status(403).json({ error: 'You cannot save documents in this workspace.' });
+    if (!file) {
+      response.status(400).json({
+        error: 'Please upload a document file.',
+      });
       return;
     }
-  }
 
-  const document = await DocumentModel.create({
-    ownerId: auth.uid,
-    workspaceId: parsed.data.workspaceId,
-    title: parsed.data.title,
-    bodyHtml: parsed.data.bodyHtml,
-    citationStyle: parsed.data.citationStyle,
-    citations: parsed.data.citations,
-  });
+    try {
+      const parsed = await parseUploadedDocument({
+        originalname: file.originalname,
+        mimetype: file.mimetype,
+        buffer: file.buffer,
+      });
 
-  response.status(201).json({ document });
-});
+      response.json({
+        fileName: file.originalname,
+        fileType: parsed.format,
+        html: parsed.html,
+      });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Unable to parse the uploaded document.';
 
-documentsRouter.get('/', async (request, response) => {
-  const auth = getAuth(request);
-  const workspaceId = typeof request.query.workspaceId === 'string' ? request.query.workspaceId : undefined;
-  const accessibleWorkspaceIds = await getAccessibleWorkspaceIds(auth.uid);
+      response.status(400).json({
+        error: message,
+      });
+    }
+  }),
+);
 
-  if (workspaceId && !accessibleWorkspaceIds.includes(workspaceId)) {
-    response.status(403).json({ error: 'You do not belong to this workspace.' });
-    return;
-  }
+documentsRouter.post(
+  '/',
+  asyncHandler(async (request, response) => {
+    const auth = getAuth(request);
+    const parsed = documentStateSchema.safeParse(request.body);
 
-  const documents = await DocumentModel.find(
-    workspaceId
+    if (!parsed.success) {
+      response.status(400).json({ error: 'Please provide a valid document payload.' });
+      return;
+    }
+
+    if (parsed.data.workspaceId) {
+      const role = await getWorkspaceRole(parsed.data.workspaceId, auth.uid);
+
+      if (!role || !canWrite(role)) {
+        response.status(403).json({ error: 'You cannot save documents in this workspace.' });
+        return;
+      }
+    }
+
+    const document = await DocumentModel.create({
+      ownerId: auth.uid,
+      workspaceId: parsed.data.workspaceId,
+      title: parsed.data.title,
+      bodyHtml: sanitizeHtmlFragment(parsed.data.bodyHtml),
+      citationStyle: parsed.data.citationStyle,
+      citations: parsed.data.citations,
+    });
+
+    response.status(201).json({ document });
+  }),
+);
+
+documentsRouter.get(
+  '/',
+  asyncHandler(async (request, response) => {
+    const auth = getAuth(request);
+    const workspaceId = typeof request.query.workspaceId === 'string' ? request.query.workspaceId : undefined;
+    const rawLimit = Number(request.query.limit ?? 50);
+    const rawPage = Number(request.query.page ?? 1);
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(1, Math.floor(rawLimit)), 100) : 50;
+    const page = Number.isFinite(rawPage) ? Math.max(1, Math.floor(rawPage)) : 1;
+    const skip = (page - 1) * limit;
+
+    const accessibleWorkspaceIds = await getAccessibleWorkspaceIds(auth.uid);
+
+    if (workspaceId && !accessibleWorkspaceIds.includes(workspaceId)) {
+      response.status(403).json({ error: 'You do not belong to this workspace.' });
+      return;
+    }
+
+    const query = workspaceId
       ? { workspaceId }
       : {
           $or: [
             { ownerId: auth.uid, workspaceId: { $exists: false } },
+            { ownerId: auth.uid, workspaceId: null },
             { workspaceId: { $in: accessibleWorkspaceIds } },
           ],
-        },
-  ).sort({ updatedAt: -1 });
+        };
 
-  response.json({ documents });
-});
+    const [documents, total] = await Promise.all([
+      DocumentModel.find(query).sort({ updatedAt: -1 }).skip(skip).limit(limit),
+      DocumentModel.countDocuments(query),
+    ]);
 
-documentsRouter.get('/:documentId', async (request, response) => {
-  const auth = getAuth(request);
-  const document = await DocumentModel.findById(request.params.documentId);
+    response.json({ documents, total, page, limit });
+  }),
+);
 
-  if (!document) {
-    response.status(404).json({ error: 'Document not found.' });
-    return;
-  }
+documentsRouter.get(
+  '/:documentId',
+  asyncHandler(async (request, response) => {
+    if (!mongoose.isValidObjectId(request.params.documentId)) {
+      response.status(400).json({ error: 'Invalid document ID.' });
+      return;
+    }
 
-  const hasAccess =
-    document.ownerId === auth.uid ||
-    (document.workspaceId && (await getWorkspaceRole(document.workspaceId, auth.uid)));
+    const auth = getAuth(request);
+    const document = await DocumentModel.findById(request.params.documentId);
 
-  if (!hasAccess) {
-    response.status(403).json({ error: 'You cannot access this document.' });
-    return;
-  }
+    if (!document) {
+      response.status(404).json({ error: 'Document not found.' });
+      return;
+    }
 
-  response.json({ document });
-});
+    const hasAccess =
+      document.ownerId === auth.uid ||
+      (document.workspaceId && (await getWorkspaceRole(document.workspaceId, auth.uid)));
 
-documentsRouter.patch('/:documentId', async (request, response) => {
-  const auth = getAuth(request);
-  const parsed = documentStateSchema.partial().safeParse(request.body);
+    if (!hasAccess) {
+      response.status(403).json({ error: 'You cannot access this document.' });
+      return;
+    }
 
-  if (!parsed.success) {
-    response.status(400).json({ error: 'Please provide a valid document update.' });
-    return;
-  }
+    response.json({ document });
+  }),
+);
 
-  const document = await DocumentModel.findById(request.params.documentId);
+documentsRouter.patch(
+  '/:documentId',
+  asyncHandler(async (request, response) => {
+    if (!mongoose.isValidObjectId(request.params.documentId)) {
+      response.status(400).json({ error: 'Invalid document ID.' });
+      return;
+    }
 
-  if (!document) {
-    response.status(404).json({ error: 'Document not found.' });
-    return;
-  }
+    const auth = getAuth(request);
+    const parsed = documentUpdateSchema.safeParse(request.body);
 
-  const role = document.workspaceId ? await getWorkspaceRole(document.workspaceId, auth.uid) : undefined;
-  const canEdit = document.ownerId === auth.uid || (role && canWrite(role));
+    if (!parsed.success) {
+      response.status(400).json({ error: 'Please provide a valid document update.' });
+      return;
+    }
 
-  if (!canEdit) {
-    response.status(403).json({ error: 'You cannot edit this document.' });
-    return;
-  }
+    const document = await DocumentModel.findById(request.params.documentId);
 
-  document.set(parsed.data);
-  await document.save();
+    if (!document) {
+      response.status(404).json({ error: 'Document not found.' });
+      return;
+    }
 
-  response.json({ document });
-});
+    const role = document.workspaceId ? await getWorkspaceRole(document.workspaceId, auth.uid) : undefined;
+    const canEdit = document.ownerId === auth.uid || (role && canWrite(role));
 
-documentsRouter.delete('/:documentId', async (request, response) => {
-  const auth = getAuth(request);
-  const document = await DocumentModel.findById(request.params.documentId);
+    if (!canEdit) {
+      response.status(403).json({ error: 'You cannot edit this document.' });
+      return;
+    }
 
-  if (!document) {
-    response.status(404).json({ error: 'Document not found.' });
-    return;
-  }
+    const nextUpdates = {
+      ...parsed.data,
+      ...(parsed.data.bodyHtml !== undefined
+        ? { bodyHtml: sanitizeHtmlFragment(parsed.data.bodyHtml) }
+        : {}),
+    };
 
-  const role = document.workspaceId ? await getWorkspaceRole(document.workspaceId, auth.uid) : undefined;
-  const canDelete = document.ownerId === auth.uid || role === 'owner';
+    document.set(nextUpdates);
+    await document.save();
 
-  if (!canDelete) {
-    response.status(403).json({ error: 'You cannot delete this document.' });
-    return;
-  }
+    response.json({ document });
+  }),
+);
 
-  await document.deleteOne();
-  response.status(204).end();
-});
+documentsRouter.delete(
+  '/:documentId',
+  asyncHandler(async (request, response) => {
+    if (!mongoose.isValidObjectId(request.params.documentId)) {
+      response.status(400).json({ error: 'Invalid document ID.' });
+      return;
+    }
+
+    const auth = getAuth(request);
+    const document = await DocumentModel.findById(request.params.documentId);
+
+    if (!document) {
+      response.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+
+    const role = document.workspaceId ? await getWorkspaceRole(document.workspaceId, auth.uid) : undefined;
+    const canDelete = document.ownerId === auth.uid || role === 'owner';
+
+    if (!canDelete) {
+      response.status(403).json({ error: 'You cannot delete this document.' });
+      return;
+    }
+
+    await document.deleteOne();
+    response.status(204).end();
+  }),
+);

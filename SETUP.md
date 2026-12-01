@@ -201,7 +201,7 @@ For production deployment (e.g., on Render.com):
 
 1. Set all environment variables in the Render dashboard
 2. Build command: `npm run build`
-3. Start command: `node dist/server/index.js` (or use the build script output)
+3. Start command: `cd apps/server && npm start` (or `node apps/server/dist/index.js`)
 4. Ensure MongoDB, Firebase, and Paystack are configured for production URLs
 5. Set CLIENT_ORIGIN to your production frontend URL
 6. Update Paystack webhook URL to your production server endpoint
