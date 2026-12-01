@@ -2,9 +2,16 @@ import { Router } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
 import { getAuth } from '../middleware/auth.js';
+import { asyncHandler } from '../middleware/asyncHandler.js';
 import { DocumentModel } from '../models/Document.js';
 import { WorkspaceModel, type WorkspaceRole } from '../models/Workspace.js';
+import { sanitizeHtml } from '../services/htmlSanitizer.js';
 import { parseUploadedDocument } from '../services/documentParsing.js';
+
+const MAX_BODY_HTML_LENGTH = 2_000_000;
+const MAX_CITATIONS = 500;
+const DEFAULT_PAGE_SIZE = 50;
+const MAX_PAGE_SIZE = 100;
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -15,12 +22,16 @@ const upload = multer({
 
 export const documentsRouter = Router();
 
+const objectIdSchema = z.string().regex(/^[a-f0-9]{24}$/i, 'Invalid identifier.');
+
+const citationStyleSchema = z.enum(['harvard-ctr', 'apa', 'mla', 'vancouver']);
+
 const documentStateSchema = z.object({
   title: z.string().trim().min(1).max(200),
-  bodyHtml: z.string().min(1),
-  citationStyle: z.string().trim().min(1).default('harvard-ctr'),
-  citations: z.array(z.unknown()).default([]),
-  workspaceId: z.string().trim().min(1).optional(),
+  bodyHtml: z.string().min(1).max(MAX_BODY_HTML_LENGTH),
+  citationStyle: citationStyleSchema.default('harvard-ctr'),
+  citations: z.array(z.unknown()).max(MAX_CITATIONS).default([]),
+  workspaceId: z.string().trim().min(1).max(128).optional(),
 });
 
 function canWrite(role: WorkspaceRole) {
@@ -42,160 +53,240 @@ async function getAccessibleWorkspaceIds(userId: string) {
   return workspaces.map((workspace) => workspace.workspaceId);
 }
 
-documentsRouter.post('/parse', upload.single('document'), async (request, response) => {
-  const file = request.file;
+function parsePagination(pageValue: unknown, limitValue: unknown) {
+  const page = Math.max(1, Number(pageValue) || 1);
+  const limit = Math.min(MAX_PAGE_SIZE, Math.max(1, Number(limitValue) || DEFAULT_PAGE_SIZE));
+  return { page, limit };
+}
 
-  if (!file) {
-    response.status(400).json({
-      error: 'Please upload a document file.',
-    });
-    return;
-  }
+documentsRouter.post(
+  '/parse',
+  upload.single('document'),
+  asyncHandler(async (request, response) => {
+    const file = request.file;
 
-  try {
-    const parsed = await parseUploadedDocument({
-      originalname: file.originalname,
-      mimetype: file.mimetype,
-      buffer: file.buffer,
-    });
-
-    response.json({
-      fileName: file.originalname,
-      fileType: parsed.format,
-      html: parsed.html,
-    });
-  } catch (error) {
-    const message =
-      error instanceof Error ? error.message : 'Unable to parse the uploaded document.';
-
-    response.status(400).json({
-      error: message,
-    });
-  }
-});
-
-documentsRouter.post('/', async (request, response) => {
-  const auth = getAuth(request);
-  const parsed = documentStateSchema.safeParse(request.body);
-
-  if (!parsed.success) {
-    response.status(400).json({ error: 'Please provide a valid document payload.' });
-    return;
-  }
-
-  if (parsed.data.workspaceId) {
-    const role = await getWorkspaceRole(parsed.data.workspaceId, auth.uid);
-
-    if (!role || !canWrite(role)) {
-      response.status(403).json({ error: 'You cannot save documents in this workspace.' });
+    if (!file) {
+      response.status(400).json({ error: 'Please upload a document file.' });
       return;
     }
-  }
 
-  const document = await DocumentModel.create({
-    ownerId: auth.uid,
-    workspaceId: parsed.data.workspaceId,
-    title: parsed.data.title,
-    bodyHtml: parsed.data.bodyHtml,
-    citationStyle: parsed.data.citationStyle,
-    citations: parsed.data.citations,
-  });
+    try {
+      const parsed = await parseUploadedDocument({
+        originalname: file.originalname,
+        mimetype: file.mimetype,
+        buffer: file.buffer,
+      });
 
-  response.status(201).json({ document });
-});
+      response.json({
+        fileName: file.originalname,
+        fileType: parsed.format,
+        html: parsed.html,
+      });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Unable to parse the uploaded document.';
 
-documentsRouter.get('/', async (request, response) => {
-  const auth = getAuth(request);
-  const workspaceId = typeof request.query.workspaceId === 'string' ? request.query.workspaceId : undefined;
-  const accessibleWorkspaceIds = await getAccessibleWorkspaceIds(auth.uid);
+      response.status(400).json({ error: message });
+    }
+  }),
+);
 
-  if (workspaceId && !accessibleWorkspaceIds.includes(workspaceId)) {
-    response.status(403).json({ error: 'You do not belong to this workspace.' });
-    return;
-  }
+documentsRouter.post(
+  '/',
+  asyncHandler(async (request, response) => {
+    const auth = getAuth(request);
+    const parsed = documentStateSchema.safeParse(request.body);
 
-  const documents = await DocumentModel.find(
-    workspaceId
+    if (!parsed.success) {
+      response.status(400).json({ error: 'Please provide a valid document payload.' });
+      return;
+    }
+
+    if (parsed.data.workspaceId) {
+      const role = await getWorkspaceRole(parsed.data.workspaceId, auth.uid);
+
+      if (!role || !canWrite(role)) {
+        response.status(403).json({ error: 'You cannot save documents in this workspace.' });
+        return;
+      }
+    }
+
+    const document = await DocumentModel.create({
+      ownerId: auth.uid,
+      workspaceId: parsed.data.workspaceId,
+      title: parsed.data.title,
+      bodyHtml: sanitizeHtml(parsed.data.bodyHtml),
+      citationStyle: parsed.data.citationStyle,
+      citations: parsed.data.citations,
+    });
+
+    response.status(201).json({ document });
+  }),
+);
+
+documentsRouter.get(
+  '/',
+  asyncHandler(async (request, response) => {
+    const auth = getAuth(request);
+    const workspaceId =
+      typeof request.query.workspaceId === 'string' ? request.query.workspaceId : undefined;
+    const { page, limit } = parsePagination(request.query.page, request.query.limit);
+    const accessibleWorkspaceIds = await getAccessibleWorkspaceIds(auth.uid);
+
+    if (workspaceId && !accessibleWorkspaceIds.includes(workspaceId)) {
+      response.status(403).json({ error: 'You do not belong to this workspace.' });
+      return;
+    }
+
+    const filter = workspaceId
       ? { workspaceId }
       : {
           $or: [
             { ownerId: auth.uid, workspaceId: { $exists: false } },
             { workspaceId: { $in: accessibleWorkspaceIds } },
           ],
-        },
-  ).sort({ updatedAt: -1 });
+        };
 
-  response.json({ documents });
-});
+    const documents = await DocumentModel.find(filter)
+      .sort({ updatedAt: -1 })
+      .skip((page - 1) * limit)
+      .limit(limit);
 
-documentsRouter.get('/:documentId', async (request, response) => {
-  const auth = getAuth(request);
-  const document = await DocumentModel.findById(request.params.documentId);
+    response.json({ documents, page, limit });
+  }),
+);
 
-  if (!document) {
-    response.status(404).json({ error: 'Document not found.' });
-    return;
-  }
+documentsRouter.get(
+  '/:documentId',
+  asyncHandler(async (request, response) => {
+    const auth = getAuth(request);
+    const parsedId = objectIdSchema.safeParse(request.params.documentId);
 
-  const hasAccess =
-    document.ownerId === auth.uid ||
-    (document.workspaceId && (await getWorkspaceRole(document.workspaceId, auth.uid)));
+    if (!parsedId.success) {
+      response.status(400).json({ error: 'Invalid document identifier.' });
+      return;
+    }
 
-  if (!hasAccess) {
-    response.status(403).json({ error: 'You cannot access this document.' });
-    return;
-  }
+    const document = await DocumentModel.findById(parsedId.data);
 
-  response.json({ document });
-});
+    if (!document) {
+      response.status(404).json({ error: 'Document not found.' });
+      return;
+    }
 
-documentsRouter.patch('/:documentId', async (request, response) => {
-  const auth = getAuth(request);
-  const parsed = documentStateSchema.partial().safeParse(request.body);
+    const hasAccess =
+      document.ownerId === auth.uid ||
+      (document.workspaceId && (await getWorkspaceRole(document.workspaceId, auth.uid)));
 
-  if (!parsed.success) {
-    response.status(400).json({ error: 'Please provide a valid document update.' });
-    return;
-  }
+    if (!hasAccess) {
+      response.status(403).json({ error: 'You cannot access this document.' });
+      return;
+    }
 
-  const document = await DocumentModel.findById(request.params.documentId);
+    response.json({ document });
+  }),
+);
 
-  if (!document) {
-    response.status(404).json({ error: 'Document not found.' });
-    return;
-  }
+documentsRouter.patch(
+  '/:documentId',
+  asyncHandler(async (request, response) => {
+    const auth = getAuth(request);
+    const parsedId = objectIdSchema.safeParse(request.params.documentId);
 
-  const role = document.workspaceId ? await getWorkspaceRole(document.workspaceId, auth.uid) : undefined;
-  const canEdit = document.ownerId === auth.uid || (role && canWrite(role));
+    if (!parsedId.success) {
+      response.status(400).json({ error: 'Invalid document identifier.' });
+      return;
+    }
 
-  if (!canEdit) {
-    response.status(403).json({ error: 'You cannot edit this document.' });
-    return;
-  }
+    const parsed = documentStateSchema.partial().safeParse(request.body);
 
-  document.set(parsed.data);
-  await document.save();
+    if (!parsed.success) {
+      response.status(400).json({ error: 'Please provide a valid document update.' });
+      return;
+    }
 
-  response.json({ document });
-});
+    const document = await DocumentModel.findById(parsedId.data);
 
-documentsRouter.delete('/:documentId', async (request, response) => {
-  const auth = getAuth(request);
-  const document = await DocumentModel.findById(request.params.documentId);
+    if (!document) {
+      response.status(404).json({ error: 'Document not found.' });
+      return;
+    }
 
-  if (!document) {
-    response.status(404).json({ error: 'Document not found.' });
-    return;
-  }
+    const role = document.workspaceId
+      ? await getWorkspaceRole(document.workspaceId, auth.uid)
+      : undefined;
+    const canEdit = document.ownerId === auth.uid || (role && canWrite(role));
 
-  const role = document.workspaceId ? await getWorkspaceRole(document.workspaceId, auth.uid) : undefined;
-  const canDelete = document.ownerId === auth.uid || role === 'owner';
+    if (!canEdit) {
+      response.status(403).json({ error: 'You cannot edit this document.' });
+      return;
+    }
 
-  if (!canDelete) {
-    response.status(403).json({ error: 'You cannot delete this document.' });
-    return;
-  }
+    // Moving a document requires write access to the destination workspace.
+    if (parsed.data.workspaceId) {
+      const destinationRole = await getWorkspaceRole(parsed.data.workspaceId, auth.uid);
 
-  await document.deleteOne();
-  response.status(204).end();
-});
+      if (!destinationRole || !canWrite(destinationRole)) {
+        response.status(403).json({ error: 'You cannot move documents into this workspace.' });
+        return;
+      }
+    }
+
+    if (parsed.data.title !== undefined) {
+      document.title = parsed.data.title;
+    }
+
+    if (parsed.data.bodyHtml !== undefined) {
+      document.bodyHtml = sanitizeHtml(parsed.data.bodyHtml);
+    }
+
+    if (parsed.data.citationStyle !== undefined) {
+      document.citationStyle = parsed.data.citationStyle;
+    }
+
+    if (parsed.data.citations !== undefined) {
+      document.citations = parsed.data.citations;
+    }
+
+    if (parsed.data.workspaceId !== undefined) {
+      document.workspaceId = parsed.data.workspaceId;
+    }
+
+    await document.save();
+
+    response.json({ document });
+  }),
+);
+
+documentsRouter.delete(
+  '/:documentId',
+  asyncHandler(async (request, response) => {
+    const auth = getAuth(request);
+    const parsedId = objectIdSchema.safeParse(request.params.documentId);
+
+    if (!parsedId.success) {
+      response.status(400).json({ error: 'Invalid document identifier.' });
+      return;
+    }
+
+    const document = await DocumentModel.findById(parsedId.data);
+
+    if (!document) {
+      response.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+
+    const role = document.workspaceId
+      ? await getWorkspaceRole(document.workspaceId, auth.uid)
+      : undefined;
+    const canDelete = document.ownerId === auth.uid || role === 'owner';
+
+    if (!canDelete) {
+      response.status(403).json({ error: 'You cannot delete this document.' });
+      return;
+    }
+
+    await document.deleteOne();
+    response.status(204).end();
+  }),
+);

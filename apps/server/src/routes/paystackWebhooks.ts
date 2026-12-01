@@ -1,122 +1,276 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
-import { requireAuth, getAuth } from '../middleware/auth.js';
+import { z } from 'zod';
+import { getAuth } from '../middleware/auth.js';
 import { UserModel, type SubscriptionTier } from '../models/User.js';
+import { PaystackEventModel } from '../models/PaystackEvent.js';
 
-export const paystackWebhooksRouter = Router();
+export const paystackCheckoutRouter = Router();
+export const paystackWebhookRouter = Router();
 
-// Checkout endpoint to create payment link
-paystackWebhooksRouter.post('/checkout', requireAuth, async (request, response) => {
-  const { tier } = request.body as { tier: 'premium' | 'team' };
-  if (!tier || (tier !== 'premium' && tier !== 'team')) {
-    response.status(400).json({ error: 'Invalid tier' });
+const checkoutSchema = z.object({
+  tier: z.enum(['premium', 'team']),
+});
+
+const PREMIUM_AMOUNT_KOBO = Number(process.env.PAYSTACK_PREMIUM_AMOUNT_KOBO ?? 1999);
+const TEAM_AMOUNT_KOBO = Number(process.env.PAYSTACK_TEAM_AMOUNT_KOBO ?? 4999);
+
+paystackCheckoutRouter.post('/', async (request, response) => {
+  const parsed = checkoutSchema.safeParse(request.body);
+
+  if (!parsed.success) {
+    response.status(400).json({ error: 'Choose a valid plan.' });
     return;
   }
 
-  const amount = tier === 'premium' ? 1999 : 4999; // in kobo (Nigerian currency) - 20.99 and 49.99
+  const secretKey = process.env.PAYSTACK_SECRET_KEY;
+
+  if (!secretKey) {
+    response.status(500).json({ error: 'Paystack is not configured.' });
+    return;
+  }
+
+  const auth = getAuth(request);
+
+  if (!auth?.email) {
+    response.status(400).json({ error: 'Your account has no email address for checkout.' });
+    return;
+  }
+
+  const amount = parsed.data.tier === 'premium' ? PREMIUM_AMOUNT_KOBO : TEAM_AMOUNT_KOBO;
 
   try {
-    const paystackSecretKey = process.env.PAYSTACK_SECRET_KEY;
-    if (!paystackSecretKey) {
-      throw new Error('Paystack secret key not configured');
-    }
-
-    const auth = getAuth(request);
     const paystackResponse = await fetch('https://api.paystack.co/transaction/initialize', {
       method: 'POST',
       headers: {
-        'Authorization': `Bearer ${paystackSecretKey}`,
+        Authorization: `Bearer ${secretKey}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        email: auth.email || '',
+        email: auth.email,
         amount,
         metadata: {
           firebaseUid: auth.uid,
-          tier,
+          tier: parsed.data.tier,
         },
       }),
     });
 
-    const data = await paystackResponse.json();
-    if (!data.status) {
-      throw new Error(data.message || 'Failed to initialize payment');
+    const data = (await paystackResponse.json()) as {
+      status?: boolean;
+      message?: string;
+      data?: { authorization_url?: string };
+    };
+
+    if (!paystackResponse.ok || !data.status || !data.data?.authorization_url) {
+      throw new Error(data.message ?? 'Failed to initialize payment');
     }
 
     response.json({ authorizationUrl: data.data.authorization_url });
   } catch (error) {
-    response.status(500).json({ error: error instanceof Error ? error.message : 'Payment initialization failed' });
+    console.error('Paystack checkout failed', error);
+    response.status(502).json({
+      error: error instanceof Error ? error.message : 'Payment initialization failed.',
+    });
   }
 });
 
-function getTier(metadata: any): SubscriptionTier {
-  const metadataTier = metadata?.tier;
+const paystackEventSchema = z
+  .object({
+    event: z.string().min(1),
+    data: z
+      .object({
+        id: z.union([z.string(), z.number()]).optional(),
+        customer: z
+          .object({
+            customer_code: z.string().optional(),
+            email: z.string().optional(),
+          })
+          .partial()
+          .optional(),
+        metadata: z.unknown().optional(),
+        plan: z.object({ plan_code: z.string().optional() }).partial().optional(),
+        subscription_code: z.string().optional(),
+      })
+      .passthrough(),
+  })
+  .passthrough();
 
-  if (metadataTier === 'premium' || metadataTier === 'team') {
-    return metadataTier;
+function verifySignature(rawBody: Buffer, signature: string | undefined, secret: string) {
+  if (!signature) {
+    return false;
   }
 
-  return 'premium';
+  const expected = crypto.createHmac('sha512', secret).update(rawBody).digest();
+
+  let provided: Buffer;
+
+  try {
+    provided = Buffer.from(signature, 'hex');
+  } catch {
+    return false;
+  }
+
+  if (provided.length !== expected.length) {
+    return false;
+  }
+
+  return crypto.timingSafeEqual(expected, provided);
 }
 
-// Paystack sends regular JSON objects, NOT raw text payloads.
-// Ensure your app uses express.json() for this route, NOT express.raw()
-paystackWebhooksRouter.post('/', async (request, response) => {
-  // 1. Validate the Paystack Webhook Signature
-  const hash = crypto
-    .createHmac('sha512', process.env.PAYSTACK_SECRET_KEY ?? '')
-    .update(JSON.stringify(request.body))
-    .digest('hex');
+function readMetadata(metadata: unknown): { firebaseUid?: string; tier?: SubscriptionTier } {
+  if (!metadata || typeof metadata !== 'object') {
+    return {};
+  }
 
-  if (hash !== request.headers['x-paystack-signature']) {
+  const record = metadata as Record<string, unknown>;
+  const result: { firebaseUid?: string; tier?: SubscriptionTier } = {};
+
+  if (typeof record.firebaseUid === 'string' && record.firebaseUid.trim()) {
+    result.firebaseUid = record.firebaseUid.trim();
+  }
+
+  if (record.tier === 'premium' || record.tier === 'team') {
+    result.tier = record.tier;
+  }
+
+  return result;
+}
+
+function isDuplicateKeyError(error: unknown) {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as { code?: number }).code === 11000
+  );
+}
+
+paystackWebhookRouter.post('/', async (request, response) => {
+  const secretKey = process.env.PAYSTACK_SECRET_KEY;
+
+  if (!secretKey) {
+    response.status(500).send('Webhook secret not configured');
+    return;
+  }
+
+  const rawBody = Buffer.isBuffer(request.body)
+    ? request.body
+    : Buffer.from(
+        typeof request.body === 'string' ? request.body : JSON.stringify(request.body ?? {}),
+      );
+
+  const signature = request.headers['x-paystack-signature'];
+
+  if (!verifySignature(rawBody, typeof signature === 'string' ? signature : undefined, secretKey)) {
     response.status(401).send('Invalid signature');
     return;
   }
 
-  // 2. Extract Event Data
-  const event = request.body;
+  let payload: unknown;
 
-  // Handle Successful Subscription / First Payment Charge
-  if (event.event === 'charge.success') {
-    const data = event.data;
-    const metadata = data.metadata;
-    const firebaseUid = metadata?.firebaseUid;
-
-    // Paystack pairs user profiles to unique "customer_code" strings
-    const paystackCustomerCode = data.customer.customer_code;
-    // If using Paystack Subscription Plans, it passes a subscription code string
-    const paystackSubscriptionCode = data.plan?.plan_code ?? 'one_time_charge';
-
-    await UserModel.findOneAndUpdate(
-      firebaseUid ? { firebaseUid } : { paystackCustomerId: paystackCustomerCode },
-      {
-        $set: {
-          firebaseUid,
-          paystackCustomerId: paystackCustomerCode,
-          paystackSubscriptionId: paystackSubscriptionCode,
-          subscriptionTier: getTier(metadata),
-          subscriptionStatus: 'active',
-        },
-      },
-      { upsert: Boolean(firebaseUid) },
-    );
+  try {
+    payload = JSON.parse(rawBody.toString('utf8'));
+  } catch {
+    response.status(400).send('Invalid payload');
+    return;
   }
 
-  // Handle Subscription Expiration or Cancellation
-  if (event.event === 'subscription.disable') {
-    const data = event.data;
+  const parsed = paystackEventSchema.safeParse(payload);
 
-    await UserModel.findOneAndUpdate(
-      { paystackSubscriptionId: data.subscription_code },
-      {
-        $set: {
-          subscriptionTier: 'free',
-          subscriptionStatus: 'canceled',
-        },
-      },
-    );
+  if (!parsed.success) {
+    // Paystack only needs a 200 receipt; unknown shapes are ignored.
+    response.sendStatus(200);
+    return;
   }
 
-  // Paystack expects a simple 200 OK text/json receipt confirmation
+  const event = parsed.data;
+
+  const eventId =
+    event.data?.id !== undefined
+      ? String(event.data.id)
+      : crypto.createHash('sha256').update(rawBody).digest('hex');
+
+  try {
+    await PaystackEventModel.create({ eventId, type: event.event });
+  } catch (error) {
+    if (isDuplicateKeyError(error)) {
+      response.sendStatus(200);
+      return;
+    }
+
+    console.error('Unable to record Paystack event', error);
+    response.status(500).send('Unable to record event');
+    return;
+  }
+
+  const metadata = readMetadata(event.data?.metadata);
+  const customerCode = event.data?.customer?.customer_code;
+  const subscriptionCode = event.data?.subscription_code;
+
+  try {
+    switch (event.event) {
+      case 'charge.success': {
+        await UserModel.findOneAndUpdate(
+          metadata.firebaseUid
+            ? { firebaseUid: metadata.firebaseUid }
+            : { paystackCustomerId: customerCode },
+          {
+            $set: {
+              ...(metadata.firebaseUid ? { firebaseUid: metadata.firebaseUid } : {}),
+              paystackCustomerId: customerCode,
+              paystackSubscriptionId: subscriptionCode ?? event.data?.plan?.plan_code,
+              subscriptionTier: metadata.tier ?? 'premium',
+              subscriptionStatus: 'active',
+            },
+          },
+          { upsert: Boolean(metadata.firebaseUid) },
+        );
+        break;
+      }
+
+      case 'subscription.create': {
+        await UserModel.updateOne(
+          metadata.firebaseUid
+            ? { firebaseUid: metadata.firebaseUid }
+            : { paystackCustomerId: customerCode },
+          {
+            $set: {
+              paystackCustomerId: customerCode,
+              paystackSubscriptionId: subscriptionCode,
+              subscriptionStatus: 'active',
+            },
+          },
+        );
+        break;
+      }
+
+      case 'subscription.not_renew': {
+        await UserModel.updateOne(
+          { paystackSubscriptionId: subscriptionCode },
+          { $set: { subscriptionStatus: 'canceled' } },
+        );
+        break;
+      }
+
+      case 'subscription.disable': {
+        await UserModel.updateOne(
+          { paystackSubscriptionId: subscriptionCode },
+          { $set: { subscriptionTier: 'free', subscriptionStatus: 'canceled' } },
+        );
+        break;
+      }
+
+      default:
+        break;
+    }
+  } catch (error) {
+    console.error('Unable to apply Paystack event', error);
+    // Remove the idempotency record so Paystack's retry can be processed.
+    await PaystackEventModel.deleteOne({ eventId }).catch(() => undefined);
+    response.status(500).send('Unable to apply event');
+    return;
+  }
+
   response.sendStatus(200);
 });

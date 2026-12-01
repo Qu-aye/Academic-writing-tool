@@ -119,36 +119,6 @@ async function fetchJson<T>(url: string): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-async function fetchText(url: string): Promise<string> {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), PROVIDER_TIMEOUT_MS);
-  let response: Response;
-
-  try {
-    response = await fetch(url, {
-      headers: {
-        Accept: 'text/html,application/xhtml+xml',
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 academic-writing-assistant/1.0',
-      },
-      signal: controller.signal,
-    }).catch((error) => {
-      if (controller.signal.aborted) {
-        throw new Error(`Request timed out after ${PROVIDER_TIMEOUT_MS}ms`);
-      }
-      throw error;
-    });
-  } finally {
-    clearTimeout(timeoutId);
-  }
-
-  if (!response.ok) {
-    throw new Error(`Request failed: ${response.status}`);
-  }
-
-  return response.text();
-}
-
 export async function searchSemanticScholar(query: string, limit = 4): Promise<AcademicSource[]> {
   const url =
     `https://api.semanticscholar.org/graph/v1/paper/search?query=${encodeURIComponent(query)}` +

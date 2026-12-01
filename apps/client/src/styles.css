@@ -1042,3 +1042,409 @@ button {
 :root[data-theme="dark"] .theme-toggle__icon {
   background: var(--ink);
 }
+
+/* ------------------------------------------------------------------ *
+ * Contrast fixes
+ * ------------------------------------------------------------------ */
+
+:root[data-theme="dark"] .site-nav {
+  background: rgba(26, 37, 33, 0.72);
+}
+
+/* The sidebar inherited a white foreground on a light background in light mode. */
+.sidebar {
+  color: var(--muted);
+}
+
+.sidebar .brand-lockup {
+  color: var(--ink);
+}
+
+.sidebar .brand-mark {
+  background: var(--ink);
+  color: var(--surface);
+}
+
+.sidebar-link {
+  color: var(--muted);
+}
+
+.sidebar-link span {
+  background: var(--surface-muted);
+  color: var(--ink);
+}
+
+.sidebar-link--active,
+.sidebar-link:hover {
+  background: var(--surface-muted);
+  color: var(--ink);
+}
+
+.theme-toggle--sidebar {
+  color: var(--muted);
+}
+
+.theme-toggle--sidebar:hover {
+  background: var(--surface-muted);
+  color: var(--ink);
+}
+
+/* The popover is always a dark surface, so its foreground is pinned. */
+.search-popover {
+  color: #f7fff9;
+}
+
+.search-popover__header span {
+  color: #f7fff9;
+}
+
+.search-popover__drag-handle {
+  color: rgba(247, 255, 249, 0.55);
+}
+
+.search-popover__header small,
+.search-popover__status {
+  color: rgba(247, 255, 249, 0.74);
+}
+
+.search-popover__control-select,
+.search-popover__year-filter {
+  color: #f7fff9;
+}
+
+/* ------------------------------------------------------------------ *
+ * Component styles
+ * ------------------------------------------------------------------ */
+
+.sidebar-quota {
+  display: grid;
+  gap: 2px;
+  margin: 18px 0 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-muted);
+  color: var(--ink);
+  font-size: 0.85rem;
+}
+
+.sidebar-quota small {
+  color: var(--muted);
+}
+
+.sidebar-quota--unlimited {
+  border-color: var(--accent);
+}
+
+.sidebar-toggle {
+  display: none;
+}
+
+.editor-toolbar__title {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.document-title-input {
+  width: 100%;
+  max-width: 420px;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 1.2rem;
+  font-weight: 800;
+}
+
+.document-title-input:hover {
+  border-color: var(--line);
+}
+
+.document-title-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--surface);
+}
+
+.save-status {
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.quote-locator-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-size: 0.9rem;
+}
+
+.quote-locator-bar input {
+  flex: 1 1 160px;
+  min-width: 120px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.document-list {
+  margin: 26px 0;
+}
+
+.document-list h2 {
+  margin: 0 0 10px;
+  font-size: 1.05rem;
+}
+
+.document-list ul {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.document-list li {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.document-list__item {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+.document-list__item:hover {
+  border-color: var(--accent);
+  background: var(--surface-muted);
+}
+
+.document-list__item small {
+  color: var(--muted);
+}
+
+.document-list__delete {
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.document-list__delete:hover {
+  border-color: #c0533f;
+  color: #c0533f;
+}
+
+.document-list__delete:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
+.subscription-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 20px;
+}
+
+.form-error {
+  color: #c0533f;
+  font-weight: 700;
+}
+
+:root[data-theme="dark"] .form-error {
+  color: #f08a75;
+}
+
+.workspaces-section {
+  margin: 26px 0;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+
+.workspaces-section h2 {
+  margin: 0 0 6px;
+  font-size: 1.05rem;
+}
+
+.workspaces-section p {
+  color: var(--muted);
+}
+
+.workspaces-section ul {
+  display: grid;
+  gap: 6px;
+  margin: 12px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.workspaces-section li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-muted);
+  color: var(--ink);
+}
+
+.workspaces-section li small {
+  color: var(--muted);
+}
+
+.workspaces-section__form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.workspaces-section__form input {
+  flex: 1 1 220px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.bibliography-panel__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.bibliography-sources {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.bibliography-sources h3 {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 0.78rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.bibliography-sources ul {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bibliography-sources li {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--ink);
+  font-size: 0.9rem;
+  line-height: 1.4;
+}
+
+.bibliography-sources__remove {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+  line-height: 1;
+}
+
+.bibliography-sources__remove:hover {
+  border-color: #c0533f;
+  color: #c0533f;
+}
+
+/* Vancouver numbers sit inline next to each reference. */
+.csl-bib-body {
+  display: block;
+}
+
+.csl-entry {
+  padding-left: 2em;
+  text-indent: -2em;
+}
+
+.csl-left-margin {
+  display: inline;
+  margin-right: 0.5em;
+}
+
+.csl-right-inline {
+  display: inline;
+}
+
+.error-boundary {
+  max-width: 720px;
+  margin: 10vh auto;
+  padding: 32px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.error-boundary pre {
+  white-space: pre-wrap;
+  color: var(--muted);
+}
+
+@media (max-width: 840px) {
+  .sidebar-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 40px;
+    margin: 12px 14px 0;
+    padding: 0 14px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface);
+    color: var(--ink);
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .sidebar {
+    display: none;
+  }
+
+  .sidebar--open {
+    display: flex;
+  }
+}

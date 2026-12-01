@@ -1,16 +1,28 @@
-import { ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
-import { parseUploadedDocument, saveDocumentState, getDocument, updateDocument, listDocuments } from '../api/documents';
+import {
+  getDocument,
+  listDocuments,
+  parseUploadedDocument,
+  saveDocumentState,
+  updateDocument,
+} from '../api/documents';
 import { useAuth } from '../context/AuthContext';
 import { CitationToken } from '../editor/CitationToken';
-import { FontStyle, InlineTextStyle, StyledBold, StyledHeading, StyledItalic, StyledParagraph, Underline } from '../editor/formattingExtensions';
+import {
+  FontStyle,
+  StyledBold,
+  StyledHeading,
+  StyledItalic,
+  StyledParagraph,
+  Underline,
+} from '../editor/formattingExtensions';
 import { useDocument } from '../context/DocumentContext';
 import { exportDocument } from '../lib/exportDocument';
-import { formatInlineCitation } from '../lib/citationFormatting';
-import { formatBibliography } from '../lib/citationFormatting';
+import { formatBibliography, formatInlineCitation } from '../lib/citationFormatting';
 import { SearchPopover } from './SearchPopover';
-import type { AcademicSource, ExportFormat } from '../types';
+import type { AcademicSource, CitationStyle, ExportFormat } from '../types';
 
 type PopoverState = {
   visible: boolean;
@@ -18,9 +30,50 @@ type PopoverState = {
   left: number;
 };
 
+type SavedDocument = {
+  _id: string;
+  title?: string;
+  bodyHtml?: string;
+  citationStyle?: string;
+  citations?: AcademicSource[];
+};
+
+const EMPTY_DRAFT_HTML =
+  '<p>Start writing, paste a draft, or upload a text document. Select any sentence or paragraph to find supporting research and insert citations.</p>';
+
+const AUTO_SAVE_INTERVAL_MS = 30_000;
+
+/**
+ * Straight apostrophes inside words ("student's") must not look like quotation
+ * marks, otherwise every possessive triggers a "direct quote" prompt.
+ */
+function hasQuoteMarkers(text: string): boolean {
+  if (/[“”‘’«»‹›„‚‟]/.test(text)) {
+    return true;
+  }
+
+  if (/"/.test(text)) {
+    return true;
+  }
+
+  return /(^|[^A-Za-z])'|'([^A-Za-z]|$)/.test(text);
+}
+
 export function EditorShell() {
   const { getIdToken, user } = useAuth();
-  const { style, bibliography, citationsById, upsertCitation, getCitationNumber, clearVersion } = useDocument();
+  const {
+    style,
+    setStyle,
+    bibliography,
+    citationsById,
+    upsertCitation,
+    replaceCitations,
+    clearCitations,
+    clearVersion,
+    activeDocumentId,
+    clearActiveDocument,
+  } = useDocument();
+
   const [selectedText, setSelectedText] = useState('');
   const [isUploading, setIsUploading] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
@@ -31,20 +84,28 @@ export function EditorShell() {
   const [isSaving, setIsSaving] = useState(false);
   const [lastSaved, setLastSaved] = useState<Date | null>(null);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
-  const autoSaveTimerRef = useRef<number | null>(null);
-  const isSavingRef = useRef(false);
+  const [locatorPrompt, setLocatorPrompt] = useState<{ source: AcademicSource } | null>(null);
+  const [locatorDraft, setLocatorDraft] = useState('');
   const [popoverState, setPopoverState] = useState<PopoverState>({
     visible: false,
     top: 0,
     left: 0,
   });
+
+  const autoSaveTimerRef = useRef<number | null>(null);
+  const isSavingRef = useRef(false);
+  const hasUnsavedChangesRef = useRef(false);
+  const locatorPendingRef = useRef(false);
   const selectionRangeRef = useRef<{ from: number; to: number } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-
-  const citationNumbers = useMemo(
-    () => new Map(bibliography.map((entry, index) => [entry.id, index + 1])),
-    [bibliography],
-  );
+  // Guards the one-time document load: re-running it would discard the draft.
+  const autoLoadRef = useRef<string | null>(null);
+  const stateRef = useRef({
+    documentId,
+    documentName,
+    style,
+    citations: bibliography.map((entry) => entry.source),
+  });
 
   const editor = useEditor({
     extensions: [
@@ -59,12 +120,10 @@ export function EditorShell() {
       StyledBold,
       StyledItalic,
       FontStyle,
-      InlineTextStyle,
       Underline,
       CitationToken,
     ],
-    content:
-      '<p>Start writing, paste a draft, or upload a text document. Select any sentence or paragraph to find supporting research and insert citations.</p>',
+    content: EMPTY_DRAFT_HTML,
     editorProps: {
       attributes: {
         class: 'editor-surface',
@@ -74,9 +133,14 @@ export function EditorShell() {
       const { from, to, empty } = currentEditor.state.selection;
 
       if (empty) {
-        selectionRangeRef.current = null;
         setSelectedText('');
         setPopoverState((current) => ({ ...current, visible: false }));
+
+        // Keep the last range while the inline locator bar is open, otherwise
+        // typing the page number would lose the insertion point.
+        if (!locatorPendingRef.current) {
+          selectionRangeRef.current = null;
+        }
         return;
       }
 
@@ -97,8 +161,25 @@ export function EditorShell() {
     },
   });
 
-  const currentEditor = editor!;
+  const citationNumbers = useMemo(
+    () => new Map(bibliography.map((entry, index) => [entry.id, index + 1])),
+    [bibliography],
+  );
 
+  useEffect(() => {
+    stateRef.current = {
+      documentId,
+      documentName,
+      style,
+      citations: bibliography.map((entry) => entry.source),
+    };
+  }, [bibliography, documentId, documentName, style]);
+
+  useEffect(() => {
+    hasUnsavedChangesRef.current = hasUnsavedChanges;
+  }, [hasUnsavedChanges]);
+
+  // Refresh inline citation labels whenever the style or bibliography changes.
   useEffect(() => {
     if (!editor) {
       return;
@@ -142,6 +223,7 @@ export function EditorShell() {
     }
   }, [bibliography, citationNumbers, citationsById, editor, style]);
 
+  // Remove citation tokens when the bibliography is cleared from the panel.
   useEffect(() => {
     if (!editor) {
       return;
@@ -159,17 +241,207 @@ export function EditorShell() {
     }
 
     const transaction = editor.state.tr;
-    for (let i = positions.length - 1; i >= 0; i--) {
-      transaction.delete(positions[i], positions[i] + 1);
+    for (let index = positions.length - 1; index >= 0; index -= 1) {
+      transaction.delete(positions[index], positions[index] + 1);
     }
     editor.view.dispatch(transaction);
   }, [clearVersion, editor]);
 
-  useEffect(() => { if (!editor) { return; } const handleUpdate = () => { setHasUnsavedChanges(true); }; editor.on('update', handleUpdate); return () => { editor.off('update', handleUpdate); }; }, [editor]);
-  useEffect(() => { if (!editor || !user) { return; } let cancelled = false; async function loadRecentDocument() { try { const result = await listDocuments({ getIdToken }); const documents = (result as { documents: Array<{ _id: string; title: string; bodyHtml: string; citationStyle: string }> }).documents; if (cancelled) { return; } if (documents.length > 0) { const recent = documents[0]; setDocumentId(recent._id); setDocumentName(recent.title); currentEditor.commands.setContent(recent.bodyHtml); setLastSaved(new Date()); setHasUnsavedChanges(false); } } catch (error) { if (!cancelled) { console.error('Failed to load recent document:', error); } } } loadRecentDocument(); return () => { cancelled = true; }; }, [editor, user, getIdToken]);
-  useEffect(() => { if (!editor || !user) { return; } if (autoSaveTimerRef.current) { clearInterval(autoSaveTimerRef.current); } autoSaveTimerRef.current = window.setInterval(() => { if (hasUnsavedChanges && !isSavingRef.current && editor) { performSave(); } }, 30000); return () => { if (autoSaveTimerRef.current) { clearInterval(autoSaveTimerRef.current); autoSaveTimerRef.current = null; } }; }, [hasUnsavedChanges, editor, user]);
-  const performSave = async () => { if (!editor || isSavingRef.current) { return; } isSavingRef.current = true; setIsSaving(true); try { const html = editor.getHTML(); const payload = { title: documentName, bodyHtml: html, citationStyle: style, citations: bibliography.map((entry) => entry.source), }; let result; if (documentId) { result = await updateDocument(documentId, payload, { getIdToken }); } else { result = await saveDocumentState(payload, { getIdToken }); const doc = (result as { document: { _id: string } }).document; if (doc._id) { setDocumentId(doc._id); } } setLastSaved(new Date()); setHasUnsavedChanges(false); setStatusMessage('Document saved.'); } catch (error) { setStatusMessage(error instanceof Error ? error.message : 'Save failed.'); } finally { isSavingRef.current = false; setIsSaving(false); } };
-  const handleSave = async () => { await performSave(); };
+  useEffect(() => {
+    if (!editor) {
+      return;
+    }
+
+    const handleUpdate = () => setHasUnsavedChanges(true);
+    editor.on('update', handleUpdate);
+
+    return () => {
+      editor.off('update', handleUpdate);
+    };
+  }, [editor]);
+
+  const applyDocument = useCallback(
+    (document: SavedDocument) => {
+      if (!editor) {
+        return;
+      }
+
+      setDocumentId(document._id);
+      setDocumentName(document.title?.trim() || 'research-draft');
+      editor.commands.setContent(document.bodyHtml ?? EMPTY_DRAFT_HTML);
+
+      if (document.citationStyle) {
+        setStyle(document.citationStyle as CitationStyle);
+      }
+
+      replaceCitations(Array.isArray(document.citations) ? document.citations : []);
+
+      setLastSaved(new Date());
+      setHasUnsavedChanges(false);
+      hasUnsavedChangesRef.current = false;
+      setStatusMessage(`Loaded “${document.title?.trim() || 'Untitled document'}”.`);
+    },
+    [editor, replaceCitations, setStyle],
+  );
+
+  useEffect(() => {
+    if (!editor || !user) {
+      return;
+    }
+
+    const targetId = activeDocumentId ?? 'recent';
+
+    if (autoLoadRef.current === targetId) {
+      return;
+    }
+
+    autoLoadRef.current = targetId;
+    let cancelled = false;
+
+    async function loadDocument() {
+      try {
+        if (activeDocumentId) {
+          const result = (await getDocument(activeDocumentId, { getIdToken })) as {
+            document?: SavedDocument;
+          };
+
+          if (!cancelled && result.document) {
+            applyDocument(result.document);
+          }
+          return;
+        }
+
+        const result = (await listDocuments({ getIdToken })) as { documents?: SavedDocument[] };
+        const recent = result.documents?.[0];
+
+        if (!cancelled && recent) {
+          applyDocument(recent);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          autoLoadRef.current = null;
+          console.error('Failed to load document:', error);
+        }
+      }
+    }
+
+    loadDocument();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeDocumentId, applyDocument, editor, getIdToken, user]);
+
+  const performSave = useCallback(async () => {
+    if (!editor || isSavingRef.current) {
+      return;
+    }
+
+    isSavingRef.current = true;
+    setIsSaving(true);
+
+    try {
+      const {
+        documentId: currentDocumentId,
+        documentName: currentTitle,
+        style: currentStyle,
+        citations,
+      } = stateRef.current;
+
+      const payload = {
+        title: currentTitle,
+        bodyHtml: editor.getHTML(),
+        citationStyle: currentStyle,
+        citations,
+      };
+
+      if (currentDocumentId) {
+        await updateDocument(currentDocumentId, payload, { getIdToken });
+      } else {
+        const result = (await saveDocumentState(payload, { getIdToken })) as {
+          document?: { _id?: string };
+        };
+        const newId = result?.document?._id;
+
+        if (newId) {
+          setDocumentId(newId);
+          stateRef.current.documentId = newId;
+        }
+      }
+
+      setLastSaved(new Date());
+      setHasUnsavedChanges(false);
+      hasUnsavedChangesRef.current = false;
+      setStatusMessage('Document saved.');
+    } catch (error) {
+      setStatusMessage(error instanceof Error ? error.message : 'Save failed.');
+    } finally {
+      isSavingRef.current = false;
+      setIsSaving(false);
+    }
+  }, [editor, getIdToken]);
+
+  useEffect(() => {
+    if (!editor || !user) {
+      return;
+    }
+
+    autoSaveTimerRef.current = window.setInterval(() => {
+      if (hasUnsavedChangesRef.current && !isSavingRef.current) {
+        void performSave();
+      }
+    }, AUTO_SAVE_INTERVAL_MS);
+
+    return () => {
+      if (autoSaveTimerRef.current) {
+        window.clearInterval(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+    };
+  }, [editor, performSave, user]);
+
+  const commitCitation = useCallback(
+    (source: AcademicSource, locator?: string) => {
+      if (!editor || !selectionRangeRef.current) {
+        return;
+      }
+
+      const targetPosition = selectionRangeRef.current.to;
+      const citationId = upsertCitation(source);
+      const citationNumber = getNumberForNewCitation(bibliography.length);
+
+      const citationLabel = formatInlineCitation(source, style, citationNumber, locator);
+
+      editor
+        .chain()
+        .focus()
+        .insertContentAt(
+          { from: targetPosition, to: targetPosition },
+          [
+            { type: 'text', text: ' ' },
+            {
+              type: 'citationToken',
+              attrs: {
+                citationId,
+                locator: locator ?? null,
+                label: citationLabel,
+              },
+            },
+          ],
+        )
+        .setTextSelection(targetPosition + 2)
+        .run();
+
+      locatorPendingRef.current = false;
+      selectionRangeRef.current = null;
+      setLocatorPrompt(null);
+      setLocatorDraft('');
+      setSelectedText('');
+      setPopoverState((current) => ({ ...current, visible: false }));
+    },
+    [bibliography.length, editor, style, upsertCitation],
+  );
+
   const insertCitation = (source: AcademicSource) => {
     if (!editor || !selectionRangeRef.current) {
       return;
@@ -177,67 +449,56 @@ export function EditorShell() {
 
     const { from, to } = selectionRangeRef.current;
     const beforeSelection = editor.state.doc.textBetween(Math.max(0, from - 1), from, ' ');
-    const afterSelection = editor.state.doc.textBetween(to, Math.min(editor.state.doc.content.size, to + 1), ' ');
+    const afterSelection = editor.state.doc.textBetween(
+      to,
+      Math.min(editor.state.doc.content.size, to + 1),
+      ' ',
+    );
     const isQuotedSelection =
-      /[“"«„‚‹‘]/.test(beforeSelection) && /[”"»‟›’']/.test(afterSelection);
+      /[“"«„‚‹]/.test(beforeSelection) && /[”"»‟›]/.test(afterSelection);
     const looksLikeDirectQuote =
-      /[“”"‘’'«»‹›]/.test(selectedText) || isQuotedSelection || editor.state.selection.$from.parent.type.name === 'blockquote';
-    let locator: string | undefined;
+      hasQuoteMarkers(selectedText) ||
+      isQuotedSelection ||
+      editor.state.selection.$from.parent.type.name === 'blockquote';
 
     if (looksLikeDirectQuote) {
-      const providedLocator = window.prompt(
-        'Direct quote detected. Enter a page number or paragraph reference, or leave blank to cancel.',
-      );
-
-      if (providedLocator === null) {
-        return;
-      }
-
-      const trimmedLocator = providedLocator.trim();
-      if (!trimmedLocator) {
-        setStatusMessage('Direct quotes need a page or paragraph reference.');
-        return;
-      }
-
-      locator = /^\d+$/.test(trimmedLocator) ? `p. ${trimmedLocator}` : trimmedLocator;
+      locatorPendingRef.current = true;
+      setLocatorPrompt({ source });
+      setLocatorDraft('');
+      return;
     }
 
-    const citationId = upsertCitation(source);
-    const targetPosition = selectionRangeRef.current.to;
-    const citationLabel = formatInlineCitation(
-      source,
-      style,
-      getCitationNumber(citationId) ?? bibliography.length + 1,
-      locator,
-    );
+    commitCitation(source);
+  };
 
-    editor
-      .chain()
-      .focus()
-      .insertContentAt(
-        { from: targetPosition, to: targetPosition },
-        [
-          { type: 'text', text: ' ' },
-          {
-            type: 'citationToken',
-            attrs: {
-              citationId,
-              locator: locator ?? null,
-              label: citationLabel,
-            },
-          },
-        ],
-      )
-      .setTextSelection(targetPosition + 2)
-      .run();
+  const confirmLocator = () => {
+    const trimmedLocator = locatorDraft.trim();
 
+    if (!trimmedLocator) {
+      setStatusMessage('Direct quotes need a page or paragraph reference.');
+      return;
+    }
+
+    const locator = /^\d+$/.test(trimmedLocator) ? `p. ${trimmedLocator}` : trimmedLocator;
+    const pendingSource = locatorPrompt?.source;
+
+    if (pendingSource) {
+      commitCitation(pendingSource, locator);
+    }
+  };
+
+  const cancelLocator = () => {
+    locatorPendingRef.current = false;
     selectionRangeRef.current = null;
+    setLocatorPrompt(null);
+    setLocatorDraft('');
     setSelectedText('');
-    setPopoverState((current) => ({ ...current, visible: false }));
+    setStatusMessage('Citation cancelled.');
   };
 
   const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
+
     if (!file || !editor) {
       return;
     }
@@ -253,10 +514,13 @@ export function EditorShell() {
 
     try {
       const parsedDocument = await parseUploadedDocument(file, { getIdToken });
-      editor!.commands.setContent(parsedDocument.html);
+      editor.commands.setContent(parsedDocument.html);
       setDocumentName(parsedDocument.fileName);
       setDocumentId(null);
-      setStatusMessage(`Imported ${parsedDocument.fileName} (${parsedDocument.fileType.toUpperCase()}).`);
+      setHasUnsavedChanges(true);
+      setStatusMessage(
+        `Imported ${parsedDocument.fileName} (${parsedDocument.fileType.toUpperCase()}).`,
+      );
     } catch (error) {
       setStatusMessage(
         error instanceof Error ? error.message : 'Unable to import this document right now.',
@@ -292,30 +556,41 @@ export function EditorShell() {
     }
   };
 
-  const handleClearDraft = () => {
+  const handleNewDraft = () => {
     if (!editor) {
       return;
     }
 
-    if (!window.confirm('Clear the entire draft? This cannot be undone.')) {
+    if (!window.confirm('Start a new draft? This clears the current draft and its citations.')) {
       return;
     }
 
-    editor.commands.setContent(
-      '<p>Start writing, paste a draft, or upload a text document. Select any sentence or paragraph to find supporting research and insert citations.</p>',
-    );
-    setDocumentName('research-draft');
+    editor.commands.setContent(EMPTY_DRAFT_HTML);
+    autoLoadRef.current = 'recent';
     setDocumentId(null);
+    setDocumentName('research-draft');
     setLastSaved(null);
     setHasUnsavedChanges(false);
-    setStatusMessage('Draft cleared.');
+    hasUnsavedChangesRef.current = false;
+    clearCitations();
+    clearActiveDocument();
+    setStatusMessage('New draft started.');
   };
 
   return (
     <section className="editor-shell">
       <div className="editor-toolbar">
-        <div>
-          <h2>Draft</h2>
+        <div className="editor-toolbar__title">
+          <input
+            className="document-title-input"
+            type="text"
+            value={documentName}
+            aria-label="Document title"
+            onChange={(event) => {
+              setDocumentName(event.target.value);
+              setHasUnsavedChanges(true);
+            }}
+          />
           <p>Select a sentence to search and cite.</p>
         </div>
 
@@ -358,18 +633,14 @@ export function EditorShell() {
           >
             {isExporting ? 'Exporting...' : 'Export'}
           </button>
-          <button
-            type="button"
-            className="ghost-button"
-            onClick={handleClearDraft}
-          >
-            Clear draft
+          <button type="button" className="ghost-button" onClick={handleNewDraft}>
+            New draft
           </button>
           <button
             type="button"
             className="ghost-button"
             disabled={isSaving || !hasUnsavedChanges}
-            onClick={handleSave}
+            onClick={() => void performSave()}
           >
             {isSaving ? 'Saving...' : hasUnsavedChanges ? 'Save Now' : 'Saved'}
           </button>
@@ -381,6 +652,37 @@ export function EditorShell() {
         </div>
       </div>
 
+      {locatorPrompt && (
+        <div className="quote-locator-bar">
+          <span>Direct quote detected — add a page or paragraph reference.</span>
+          <input
+            type="text"
+            value={locatorDraft}
+            placeholder="e.g. 42 or p. 42"
+            aria-label="Quote locator"
+            autoFocus
+            onChange={(event) => setLocatorDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                confirmLocator();
+              }
+
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                cancelLocator();
+              }
+            }}
+          />
+          <button type="button" className="ghost-button ghost-button--accent" onClick={confirmLocator}>
+            Insert citation
+          </button>
+          <button type="button" className="ghost-button" onClick={cancelLocator}>
+            Cancel
+          </button>
+        </div>
+      )}
+
       <p className="upload-status">
         {statusMessage ??
           'Supports TXT, Markdown, HTML, PDF, DOC, DOCX, ODT, RTF, CSV, TSV, JSON, XML, YAML, and YML uploads. Export to DOC, DOCX, RTF, PDF, HTML, Markdown, or plain text with the bibliography on a new page/section.'}
@@ -390,11 +692,16 @@ export function EditorShell() {
 
       <SearchPopover
         query={selectedText}
-        visible={popoverState.visible && selectedText.length > 0}
+        visible={popoverState.visible && selectedText.length > 0 && !locatorPrompt}
         top={popoverState.top}
         left={popoverState.left}
         onInsert={insertCitation}
       />
     </section>
   );
+}
+
+/** Citation numbers start at 1, so a new entry is always one past the current length. */
+function getNumberForNewCitation(currentLength: number) {
+  return currentLength + 1;
 }

@@ -5,6 +5,7 @@ import JSZip from 'jszip';
 import mammoth from 'mammoth';
 import pdfParse from 'pdf-parse';
 import WordExtractor from 'word-extractor';
+import { sanitizeHtml } from './htmlSanitizer.js';
 
 type UploadedDocument = {
   originalname: string;
@@ -198,7 +199,8 @@ function stripRtf(rtf: string) {
 
 async function parseDoc(buffer: Buffer, originalname: string) {
   const tempDir = await mkdtemp(path.join(os.tmpdir(), 'citation-import-'));
-  const tempPath = path.join(tempDir, originalname);
+  // Never let a crafted upload name escape the temporary directory.
+  const tempPath = path.join(tempDir, path.basename(originalname));
   const extractor = new WordExtractor();
 
   try {
@@ -253,7 +255,7 @@ async function parseOdt(buffer: Buffer) {
   return textToHtml(extracted);
 }
 
-export async function parseUploadedDocument(file: UploadedDocument) {
+async function parseDocumentByExtension(file: UploadedDocument) {
   const extension = extensionOf(file.originalname);
 
   switch (extension) {
@@ -307,4 +309,13 @@ export async function parseUploadedDocument(file: UploadedDocument) {
         'Unsupported file type. Upload txt, md, html, pdf, doc, docx, odt, rtf, csv, tsv, json, xml, yaml, or yml files.',
       );
   }
+}
+
+export async function parseUploadedDocument(file: UploadedDocument) {
+  const parsed = await parseDocumentByExtension(file);
+
+  return {
+    ...parsed,
+    html: sanitizeHtml(parsed.html),
+  };
 }

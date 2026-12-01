@@ -6,7 +6,7 @@ A multi-tenant SaaS foundation for academic writing assistance with:
 - a Node.js + Express backend for academic source search
 - Firebase Authentication for Google Sign-In
 - MongoDB persistence keyed to Firebase user IDs
-- Stripe subscription state and free lookup quota enforcement
+- Paystack subscription state and free lookup quota enforcement
 - SMTP-backed contact form delivery
 - automatic citation insertion after selected text
 - a live bibliography that reformats when the citation style changes
@@ -17,7 +17,7 @@ A multi-tenant SaaS foundation for academic writing assistance with:
 
 - Frontend: React, Vite, Tiptap, Citation.js
 - Backend: Node.js, Express
-- Academic sources: Semantic Scholar, Crossref, PubMed, Google Scholar
+- Academic sources: Semantic Scholar, Crossref, PubMed, OpenAlex
 
 ## Project structure
 
@@ -45,7 +45,7 @@ A multi-tenant SaaS foundation for academic writing assistance with:
 1. Write or upload a draft into the editor.
 2. Select a sentence or paragraph.
 3. The selection pop-up calls `GET /api/search?q=...`.
-4. The backend queries Semantic Scholar, Crossref, PubMed, and Google Scholar in parallel.
+4. The backend queries Semantic Scholar, Crossref, PubMed, and OpenAlex in parallel.
 5. The backend verifies the Firebase ID token and enforces the user's lookup entitlement.
 6. Picking a result inserts an inline citation token after the selected text.
 7. The bibliography updates instantly from centralized citation state.
@@ -76,6 +76,16 @@ Client:
 Server:
 
 - http://localhost:4000
+
+## Tests
+
+```bash
+npm test
+```
+
+Unit tests cover citation formatting (inline punctuation and bibliography output for
+Harvard, APA, MLA, and Vancouver), server-side reference generation, and the shared
+HTML sanitizer.
 
 ## Supported document uploads
 
@@ -124,6 +134,6 @@ Response:
 ## Notes
 
 - The search backend uses free/public academic sources and APIs.
-- Google Scholar search is best-effort and may be rate-limited by Google.
+- OpenAlex search is best-effort and subject to its public API rate limits.
 - No premium features or paywalled integrations are required.
 - Existing inline citation labels are refreshed when the style changes.

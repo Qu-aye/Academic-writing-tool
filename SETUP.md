@@ -195,7 +195,18 @@ Then set your Paystack webhook URL to the ngrok URL.
 - Run `npm install` again
 - Delete `node_modules` and `package-lock.json` and run `npm install` again
 
-## 10. Production Deployment
+## 10. Run the Tests
+
+From the project root:
+
+```bash
+npm test
+```
+
+The suite covers citation formatting, server-side reference generation, and the HTML
+sanitizer used for uploaded and saved documents.
+
+## 11. Production Deployment
 
 For production deployment (e.g., on Render.com):
 
@@ -208,7 +219,7 @@ For production deployment (e.g., on Render.com):
 
 See `render.yaml` for service configuration.
 
-## 11. Additional Resources
+## 12. Additional Resources
 
 - [Tiptap Documentation](https://tiptap.dev/)
 - [Citation.js Documentation](https://citation.js.org/)

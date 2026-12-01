@@ -11,12 +11,20 @@ export const CitationToken = Node.create({
     return {
       citationId: {
         default: null,
+        parseHTML: (element) => element.getAttribute('data-citation-id'),
+        renderHTML: (attributes: Record<string, unknown>) =>
+          attributes.citationId ? { 'data-citation-id': attributes.citationId } : {},
       },
       locator: {
         default: null,
+        parseHTML: (element) => element.getAttribute('data-citation-locator'),
+        renderHTML: (attributes: Record<string, unknown>) =>
+          attributes.locator ? { 'data-citation-locator': attributes.locator } : {},
       },
       label: {
         default: '[Citation]',
+        parseHTML: (element) => element.textContent?.trim() || '[Citation]',
+        renderHTML: () => ({}),
       },
     };
   },
@@ -29,17 +37,15 @@ export const CitationToken = Node.create({
     ];
   },
 
-  renderHTML({ HTMLAttributes }) {
+  renderHTML({ node, HTMLAttributes }) {
     return [
       'span',
       {
         ...HTMLAttributes,
-        'data-citation-id': HTMLAttributes.citationId,
-        'data-citation-locator': HTMLAttributes.locator,
         class: 'citation-token',
         contenteditable: 'false',
       },
-      HTMLAttributes.label,
+      node.attrs.label ?? '[Citation]',
     ];
   },
 

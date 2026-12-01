@@ -1,6 +1,7 @@
 import {
   createContext,
   PropsWithChildren,
+  useCallback,
   useContext,
   useMemo,
   useState,
@@ -14,8 +15,13 @@ type DocumentContextValue = {
   citationsById: Record<string, CitationEntry>;
   upsertCitation: (source: AcademicSource) => string;
   getCitationNumber: (citationId: string) => number | undefined;
+  removeCitation: (citationId: string) => void;
+  replaceCitations: (sources: AcademicSource[]) => void;
   clearCitations: () => void;
   clearVersion: number;
+  activeDocumentId: string | null;
+  openDocument: (documentId: string) => void;
+  clearActiveDocument: () => void;
 };
 
 const DEFAULT_STYLE: CitationStyle = 'harvard-ctr';
@@ -35,6 +41,7 @@ export function DocumentProvider({ children }: PropsWithChildren) {
   const [citationsById, setCitationsById] = useState<Record<string, CitationEntry>>({});
   const [citationOrder, setCitationOrder] = useState<string[]>([]);
   const [clearVersion, setClearVersion] = useState(0);
+  const [activeDocumentId, setActiveDocumentId] = useState<string | null>(null);
 
   const bibliography = useMemo(
     () =>
@@ -44,39 +51,89 @@ export function DocumentProvider({ children }: PropsWithChildren) {
     [citationOrder, citationsById],
   );
 
-  const getCitationNumber = (citationId: string) => {
-    const index = citationOrder.indexOf(citationId);
-    return index >= 0 ? index + 1 : undefined;
-  };
+  const getCitationNumber = useCallback(
+    (citationId: string) => {
+      const index = citationOrder.indexOf(citationId);
+      return index >= 0 ? index + 1 : undefined;
+    },
+    [citationOrder],
+  );
 
-  const upsertCitation = (source: AcademicSource) => {
+  const upsertCitation = useCallback((source: AcademicSource) => {
     const key = normalizeSourceKey(source);
-    const existingEntry = citationsById[key];
 
-    if (existingEntry) {
-      return existingEntry.id;
-    }
+    setCitationsById((current) => {
+      if (current[key]) {
+        return current;
+      }
 
-    const entry: CitationEntry = {
-      id: key,
-      source,
-      insertedAt: Date.now(),
-    };
+      return {
+        ...current,
+        [key]: {
+          id: key,
+          source,
+          insertedAt: Date.now(),
+        },
+      };
+    });
 
-    setCitationsById((current) => ({
-      ...current,
-      [key]: entry,
-    }));
-    setCitationOrder((current) => [...current, key]);
+    setCitationOrder((current) => (current.includes(key) ? current : [...current, key]));
 
     return key;
-  };
+  }, []);
 
-  const clearCitations = () => {
+  const removeCitation = useCallback((citationId: string) => {
+    setCitationsById((current) => {
+      if (!current[citationId]) {
+        return current;
+      }
+
+      const next = { ...current };
+      delete next[citationId];
+      return next;
+    });
+    setCitationOrder((current) => current.filter((id) => id !== citationId));
+  }, []);
+
+  const replaceCitations = useCallback((sources: AcademicSource[]) => {
+    const nextById: Record<string, CitationEntry> = {};
+    const nextOrder: string[] = [];
+
+    sources.forEach((source, index) => {
+      if (!source || typeof source !== 'object' || !source.title) {
+        return;
+      }
+
+      const key = normalizeSourceKey(source);
+
+      if (!nextById[key]) {
+        nextOrder.push(key);
+      }
+
+      nextById[key] = {
+        id: key,
+        source,
+        insertedAt: Date.now() + index,
+      };
+    });
+
+    setCitationsById(nextById);
+    setCitationOrder(nextOrder);
+  }, []);
+
+  const clearCitations = useCallback(() => {
     setCitationsById({});
     setCitationOrder([]);
-    setClearVersion((v) => v + 1);
-  };
+    setClearVersion((version) => version + 1);
+  }, []);
+
+  const openDocument = useCallback((documentId: string) => {
+    setActiveDocumentId(documentId);
+  }, []);
+
+  const clearActiveDocument = useCallback(() => {
+    setActiveDocumentId(null);
+  }, []);
 
   const value = useMemo<DocumentContextValue>(
     () => ({
@@ -86,10 +143,28 @@ export function DocumentProvider({ children }: PropsWithChildren) {
       citationsById,
       upsertCitation,
       getCitationNumber,
+      removeCitation,
+      replaceCitations,
       clearCitations,
       clearVersion,
+      activeDocumentId,
+      openDocument,
+      clearActiveDocument,
     }),
-    [bibliography, citationsById, style, clearVersion],
+    [
+      bibliography,
+      citationsById,
+      clearCitations,
+      clearVersion,
+      activeDocumentId,
+      clearActiveDocument,
+      getCitationNumber,
+      openDocument,
+      removeCitation,
+      replaceCitations,
+      style,
+      upsertCitation,
+    ],
   );
 
   return <DocumentContext.Provider value={value}>{children}</DocumentContext.Provider>;

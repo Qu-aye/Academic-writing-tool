@@ -33,6 +33,7 @@ type RichBlock = {
   text: string;
   tag: string;
   listPrefix?: string;
+  cslNumber?: string;
 };
 
 const namedColors: Record<string, string> = {
@@ -119,6 +120,36 @@ function collectRichBlocks(html: string) {
       return;
     }
 
+    // Citation.js wraps every reference in its own `.csl-entry`. Export each one
+    // as an individual paragraph instead of merging the whole bibliography.
+    if (element.classList.contains('csl-bib-body')) {
+      Array.from(element.children)
+        .filter((child) => child.classList.contains('csl-entry'))
+        .forEach((entry) => appendElement(entry));
+      return;
+    }
+
+    if (element.classList.contains('csl-entry')) {
+      const children = Array.from(element.children);
+      const leftMargin = children.find((child) => child.classList.contains('csl-left-margin'));
+      const rightInline = children.find((child) => child.classList.contains('csl-right-inline'));
+      const contentElement = rightInline ?? element;
+      const cslNumber = leftMargin ? normalizeText(leftMargin.textContent ?? '') : '';
+      const bodyText = normalizeText(contentElement.textContent ?? '');
+
+      if (!bodyText) {
+        return;
+      }
+
+      blocks.push({
+        element: contentElement,
+        text: cslNumber ? `${cslNumber} ${bodyText}` : bodyText,
+        tag: 'div',
+        cslNumber: cslNumber || undefined,
+      });
+      return;
+    }
+
     const text = normalizeText(element.textContent ?? '');
 
     if (!text && !element.querySelector('br')) {
@@ -160,12 +191,20 @@ function extractBibliographyEntries(html: string) {
   return extractBlocks(html);
 }
 
+function escapeHtmlText(value: string) {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 function buildHtmlDocument(title: string, bodyHtml: string, bibliographyHtml: string) {
   return `<!doctype html>
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <title>${title}</title>
+    <title>${escapeHtmlText(title)}</title>
     <style>
       body {
         color: #1f1c16;
@@ -191,6 +230,15 @@ function buildHtmlDocument(title: string, bodyHtml: string, bibliographyHtml: st
 
       .csl-entry {
         margin-bottom: 1rem;
+      }
+
+      .csl-left-margin {
+        display: inline;
+        margin-right: 0.5em;
+      }
+
+      .csl-right-inline {
+        display: inline;
       }
     </style>
   </head>
@@ -337,19 +385,29 @@ function collectDocxRuns(node: Node, format: InlineFormat = {}): TextRun[] {
   return Array.from(element.childNodes).flatMap((child) => collectDocxRuns(child, nextFormat));
 }
 
+const HEADING_BY_TAG: Record<string, (typeof HeadingLevel)[keyof typeof HeadingLevel]> = {
+  h1: HeadingLevel.HEADING_1,
+  h2: HeadingLevel.HEADING_2,
+  h3: HeadingLevel.HEADING_3,
+  h4: HeadingLevel.HEADING_4,
+  h5: HeadingLevel.HEADING_5,
+  h6: HeadingLevel.HEADING_6,
+};
+
 function richBlockToDocxParagraph(block: RichBlock) {
   const element = block.element as HTMLElement;
   const alignment = element.style.getPropertyValue('text-align');
-  const isHeading = /^h[1-6]$/.test(block.tag);
   const children = collectDocxRuns(block.element);
 
-  if (block.listPrefix) {
+  if (block.cslNumber) {
+    children.unshift(new TextRun(`${block.cslNumber} `));
+  } else if (block.listPrefix) {
     children.unshift(new TextRun(block.listPrefix));
   }
 
   return new Paragraph({
     children: children.length ? children : [new TextRun('')],
-    heading: isHeading ? HeadingLevel.HEADING_1 : undefined,
+    heading: HEADING_BY_TAG[block.tag],
     alignment:
       alignment === 'center'
         ? AlignmentType.CENTER
@@ -452,6 +510,15 @@ async function exportAsPdf(title: string, bodyHtml: string, bibliographyHtml: st
       .pdf-export-root .csl-entry {
         margin-bottom: 1rem;
       }
+
+      .pdf-export-root .csl-left-margin {
+        display: inline;
+        margin-right: 0.5em;
+      }
+
+      .pdf-export-root .csl-right-inline {
+        display: inline;
+      }
     </style>
     <main class="pdf-export-root">
       ${bodyHtml}
@@ -530,7 +597,10 @@ function exportAsRtf(title: string, bodyHtml: string, bibliographyHtml: string, 
     .map((block) => `${escapeRtf(block.listPrefix ?? '')}${collectRtf(block.element)}\\par\\par`)
     .join('\n');
   const bibliography = collectRichBlocks(bibliographyHtml)
-    .map((block) => `${collectRtf(block.element)}\\par\\par`)
+    .map((block) => {
+      const prefix = block.cslNumber ? escapeRtf(`${block.cslNumber} `) : '';
+      return `${prefix}${collectRtf(block.element)}\\par\\par`;
+    })
     .join('\n');
   const content = `{\\rtf1\\ansi\\deff0
 {\\fonttbl{\\f0 Times New Roman;}}

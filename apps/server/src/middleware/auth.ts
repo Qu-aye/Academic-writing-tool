@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
-import { firebaseAuth } from '../config/firebaseAdmin.js';
+import { getFirebaseAuth } from '../config/firebaseAdmin.js';
 import { ensureUser } from '../services/users.js';
 
 export type AuthenticatedUser = {
@@ -22,7 +22,7 @@ export async function requireAuth(request: Request, response: Response, next: Ne
   }
 
   try {
-    const decodedToken = await firebaseAuth.verifyIdToken(token);
+    const decodedToken = await getFirebaseAuth().verifyIdToken(token);
     const auth: AuthenticatedUser = {
       uid: decodedToken.uid,
       email: decodedToken.email,
@@ -30,13 +30,14 @@ export async function requireAuth(request: Request, response: Response, next: Ne
     };
     (request as AuthenticatedRequest).auth = auth;
 
-    // Sync Firebase user to MongoDB (creates user doc on first login)
+    // Sync the Firebase user to MongoDB (creates the user doc on first login).
     await ensureUser(auth).catch(() => {
-      // Non-critical — don't block the request if user sync fails
+      // Non-critical: do not block the request if user sync fails.
     });
 
     next();
-  } catch {
+  } catch (error) {
+    console.error('Firebase token verification failed', error);
     response.status(401).json({ error: 'Invalid or expired Firebase token.' });
   }
 }

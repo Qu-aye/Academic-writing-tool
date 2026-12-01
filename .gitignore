@@ -5,3 +5,8 @@ dist
 .env.local
 coverage
 apps/client/.vite
+
+# Build output
+*.tsbuildinfo
+apps/client/vite.config.js
+apps/client/vite.config.d.ts

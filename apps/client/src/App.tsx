@@ -3,11 +3,14 @@ import type { FormEvent, ReactNode } from 'react';
 import { EditorShell } from './components/EditorShell';
 import { StyleSelector } from './components/StyleSelector';
 import { BibliographyPanel } from './components/BibliographyPanel';
+import { WorkspacesPanel } from './components/WorkspacesPanel';
 import { sendContactMessage } from './api/contact';
+import { apiRequest } from './api/client';
+import { deleteDocument, listDocuments } from './api/documents';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { DocumentProvider, useDocument } from './context/DocumentContext';
 import { useTheme } from './context/ThemeContext';
-import { ErrorBoundary } from "react-error-boundary";
+import { ErrorBoundary } from 'react-error-boundary';
 
 type Route = '/' | '/features' | '/about' | '/contact' | '/dashboard' | '/dashboard/editor' | '/subscription';
 
@@ -15,6 +18,14 @@ type NavItem = {
   label: string;
   path: Route;
 };
+
+type DocumentSummary = {
+  _id: string;
+  title?: string;
+  updatedAt?: string;
+};
+
+const FREE_SEARCH_LIMIT = 10;
 
 const marketingNav: NavItem[] = [
   { label: 'Features', path: '/features' },
@@ -175,7 +186,7 @@ function LandingPage({ onNavigate }: { onNavigate: (path: Route) => void }) {
                 <div className="visual-line visual-line--wide"></div>
                 <div className="visual-line"></div>
                 <div className="visual-editor">
-                  <p>Climate adaptation requires locally grounded evidence <mark>[Smith, 2025]</mark></p>
+                  <p>Climate adaptation requires locally grounded evidence <mark>(Smith, 2025)</mark></p>
                   <p>Imported formatting, citations, and bibliography output stay together.</p>
                 </div>
               </section>
@@ -205,7 +216,7 @@ function LandingPage({ onNavigate }: { onNavigate: (path: Route) => void }) {
 function FeaturesPage({ onNavigate }: { onNavigate: (path: Route) => void }) {
   const features = [
     'Rich document import with formatting-aware DOCX handling',
-    'Academic search across Semantic Scholar, Crossref, PubMed, and Google Scholar',
+    'Academic search across Semantic Scholar, Crossref, PubMed, and OpenAlex',
     'Inline citation tokens that refresh when the citation style changes',
     'Live bibliography in Harvard, APA, MLA, and Vancouver styles',
     'Exports to DOCX, DOC, RTF, PDF, HTML, Markdown, and plain text',
@@ -248,10 +259,16 @@ function AboutPage({ onNavigate }: { onNavigate: (path: Route) => void }) {
 
 function ContactPage({ onNavigate }: { onNavigate: (path: Route) => void }) {
   const [status, setStatus] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const [failed, setFailed] = useState(false);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const formData = new FormData(event.currentTarget);
+    const form = event.currentTarget;
+    const formData = new FormData(form);
+
+    setSending(true);
+    setFailed(false);
 
     try {
       await sendContactMessage({
@@ -259,10 +276,13 @@ function ContactPage({ onNavigate }: { onNavigate: (path: Route) => void }) {
         email: String(formData.get('email') ?? ''),
         message: String(formData.get('message') ?? ''),
       });
-      event.currentTarget.reset();
+      form.reset();
       setStatus('Message sent.');
     } catch {
+      setFailed(true);
       setStatus('Unable to send this message right now.');
+    } finally {
+      setSending(false);
     }
   };
 
@@ -274,20 +294,20 @@ function ContactPage({ onNavigate }: { onNavigate: (path: Route) => void }) {
         <form className="contact-form" onSubmit={handleSubmit}>
           <label>
             Name
-            <input type="text" name="name" autoComplete="name" />
+            <input type="text" name="name" autoComplete="name" required minLength={1} maxLength={120} />
           </label>
           <label>
             Email
-            <input type="email" name="email" autoComplete="email" />
+            <input type="email" name="email" autoComplete="email" required maxLength={254} />
           </label>
           <label>
             Message
-            <textarea name="message" rows={5} />
+            <textarea name="message" rows={5} required minLength={10} maxLength={5000} />
           </label>
-          <button className="primary-link primary-link--button" type="submit">
-            Send message
+          <button className="primary-link primary-link--button" type="submit" disabled={sending}>
+            {sending ? 'Sending...' : 'Send message'}
           </button>
-          {status && <p>{status}</p>}
+          {status && <p className={failed ? 'form-error' : undefined}>{status}</p>}
         </form>
       </main>
     </MarketingShell>
@@ -317,34 +337,60 @@ function EditorWorkspace() {
 }
 
 function SourcesOverview({ onNavigate }: { onNavigate: (path: Route) => void }) {
-  const { bibliography } = useDocument();
-  const { user } = useAuth();
-  const [documents, setDocuments] = useState<Array<{ id: string; title: string; updatedAt: string }>>([]);
+  const { bibliography, openDocument } = useDocument();
+  const { user, getIdToken } = useAuth();
+  const [documents, setDocuments] = useState<DocumentSummary[]>([]);
   const [loadingDocuments, setLoadingDocuments] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  const loadDocuments = useCallback(async () => {
+    setLoadingDocuments(true);
+    setError(null);
+
+    try {
+      const result = (await listDocuments({ getIdToken })) as { documents?: DocumentSummary[] };
+      setDocuments(result.documents ?? []);
+    } catch {
+      setError('Unable to load your documents right now.');
+      setDocuments([]);
+    } finally {
+      setLoadingDocuments(false);
+    }
+  }, [getIdToken]);
 
   useEffect(() => {
-    if (!user) return;
-    setLoadingDocuments(true);
-    const controller = new AbortController();
-    const load = async () => {
-      try {
-        const token = await user.getIdToken();
-        const response = await fetch('/api/documents', {
-          headers: { Authorization: `Bearer ${token}` },
-          signal: controller.signal,
-        });
-        if (!response.ok) return;
-        const data = (await response.json()) as { documents: Array<{ id: string; title: string; updatedAt: string }> };
-        setDocuments(data.documents);
-      } catch {
-        // ignore
-      } finally {
-        setLoadingDocuments(false);
-      }
-    };
-    load();
-    return () => controller.abort();
-  }, [user]);
+    if (!user) {
+      setDocuments([]);
+      return;
+    }
+
+    void loadDocuments();
+  }, [loadDocuments, user]);
+
+  const handleOpen = (documentId: string) => {
+    openDocument(documentId);
+    onNavigate('/dashboard/editor');
+  };
+
+  const handleDelete = async (document: DocumentSummary) => {
+    const title = document.title || 'Untitled document';
+
+    if (!window.confirm(`Delete “${title}”? This cannot be undone.`)) {
+      return;
+    }
+
+    setDeletingId(document._id);
+
+    try {
+      await deleteDocument(document._id, { getIdToken });
+      setDocuments((current) => current.filter((entry) => entry._id !== document._id));
+    } catch {
+      setError('Unable to delete that document right now.');
+    } finally {
+      setDeletingId(null);
+    }
+  };
 
   const sourceCount = bibliography.length;
 
@@ -353,27 +399,50 @@ function SourcesOverview({ onNavigate }: { onNavigate: (path: Route) => void }) 
       <span className="eyebrow">Dashboard</span>
       <h1>Source command center</h1>
       <p>
-        You have {sourceCount} {sourceCount === 1 ? 'source' : 'sources'} in the current draft. Open the editor to search, cite, import documents, and export the final file.
+        You have {sourceCount} {sourceCount === 1 ? 'source' : 'sources'} in the current draft. Open
+        the editor to search, cite, import documents, and export the final file.
       </p>
+
       <div className="document-list">
         <h2>Your documents</h2>
+        {error && <p className="form-error">{error}</p>}
         {loadingDocuments ? (
           <p>Loading documents...</p>
         ) : documents.length === 0 ? (
           <p>No documents yet. Start writing to create one.</p>
         ) : (
           <ul>
-            {documents.map((doc) => (
-              <li key={doc.id}>
-                <button className="document-list__item" type="button" onClick={() => onNavigate('/dashboard/editor')}>
-                  <span>{doc.title || 'Untitled document'}</span>
-                  <small>{new Date(doc.updatedAt).toLocaleDateString()}</small>
+            {documents.map((document) => (
+              <li key={document._id}>
+                <button
+                  className="document-list__item"
+                  type="button"
+                  onClick={() => handleOpen(document._id)}
+                >
+                  <span>{document.title || 'Untitled document'}</span>
+                  <small>
+                    {document.updatedAt
+                      ? new Date(document.updatedAt).toLocaleDateString()
+                      : 'No date'}
+                  </small>
+                </button>
+                <button
+                  className="document-list__delete"
+                  type="button"
+                  disabled={deletingId === document._id}
+                  onClick={() => void handleDelete(document)}
+                  aria-label={`Delete ${document.title || 'Untitled document'}`}
+                >
+                  {deletingId === document._id ? '...' : 'Delete'}
                 </button>
               </li>
             ))}
           </ul>
         )}
       </div>
+
+      <WorkspacesPanel />
+
       <button className="primary-link primary-link--button" type="button" onClick={() => onNavigate('/dashboard/editor')}>
         Open editor
       </button>
@@ -392,10 +461,29 @@ function DashboardShell({
 }) {
   const { user, signInWithGoogle, signOutUser } = useAuth();
   const { toggleTheme } = useTheme();
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  const navigate = useCallback(
+    (path: Route) => {
+      setSidebarOpen(false);
+      onNavigate(path);
+    },
+    [onNavigate],
+  );
+
   return (
     <div className="dashboard-shell">
-      <aside className="sidebar">
-        <AppLink className="brand-lockup sidebar__brand" path="/" onNavigate={onNavigate}>
+      <button
+        className="sidebar-toggle"
+        type="button"
+        aria-expanded={sidebarOpen}
+        onClick={() => setSidebarOpen((open) => !open)}
+      >
+        {sidebarOpen ? 'Close menu' : 'Menu'}
+      </button>
+
+      <aside className={sidebarOpen ? 'sidebar sidebar--open' : 'sidebar'}>
+        <AppLink className="brand-lockup sidebar__brand" path="/" onNavigate={navigate}>
           <span className="brand-mark">A</span>
           <span>SewornaAI</span>
         </AppLink>
@@ -406,7 +494,7 @@ function DashboardShell({
               key={item.path}
               className={currentRoute === item.path ? 'sidebar-link sidebar-link--active' : 'sidebar-link'}
               path={item.path}
-              onNavigate={onNavigate}
+              onNavigate={navigate}
             >
               <span>{item.label.charAt(0)}</span>
               {item.label}
@@ -429,7 +517,7 @@ function DashboardShell({
               Sign in
             </button>
           )}
-          <AppLink className="sidebar-link" path="/" onNavigate={onNavigate}>
+          <AppLink className="sidebar-link" path="/" onNavigate={navigate}>
             <span>H</span>
             Home
           </AppLink>
@@ -443,7 +531,7 @@ function DashboardShell({
 
 function RoutedApp() {
   const { route, navigate } = useRoute();
-  const isDashboard = route === '/dashboard' || route === '/dashboard/editor';
+  const isDashboard = route === '/dashboard' || route === '/dashboard/editor' || route === '/subscription';
   const page = useMemo(() => {
     switch (route) {
       case '/features':
@@ -467,7 +555,7 @@ function RoutedApp() {
       case '/subscription':
         return (
           <DashboardShell currentRoute={route} onNavigate={navigate}>
-            <SubscriptionPage onNavigate={navigate} />
+            <SubscriptionPage />
           </DashboardShell>
         );
       case '/':
@@ -479,75 +567,112 @@ function RoutedApp() {
   return <div className={isDashboard ? 'app app--dashboard' : 'app'}>{page}</div>;
 }
 
-function SubscriptionPage({ onNavigate }: { onNavigate: (path: Route) => void }) {
-  const { user, profile, signInWithGoogle } = useAuth();
-  const [loading, setLoading] = useState(false);
+function SubscriptionPage() {
+  const { user, profile, loading, signInWithGoogle, getIdToken, refreshProfile } = useAuth();
+  const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (user) {
+      void refreshProfile();
+    }
+  }, [refreshProfile, user]);
+
   const handleCheckout = async (tier: 'premium' | 'team') => {
-    setLoading(true);
+    setStarting(true);
     setError(null);
+
     try {
-      const response = await fetch('/api/webhooks/paystack/checkout', {
+      const response = await apiRequest('/api/webhooks/paystack/checkout', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ tier }),
+        getIdToken,
       });
+
       if (!response.ok) {
-        throw new Error(`Checkout failed with status ${response.status}`);
+        const body = (await response.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(body?.error ?? `Checkout failed with status ${response.status}`);
       }
-      const { authorizationUrl } = await response.json();
+
+      const { authorizationUrl } = (await response.json()) as { authorizationUrl?: string };
+
+      if (!authorizationUrl) {
+        throw new Error('Checkout did not return a payment link.');
+      }
+
       window.location.href = authorizationUrl;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to start checkout.');
     } finally {
-      setLoading(false);
+      setStarting(false);
     }
   };
 
+  if (loading) {
+    return (
+      <section className="dashboard-panel">
+        <span className="eyebrow">Subscription</span>
+        <h1>Checking your account...</h1>
+      </section>
+    );
+  }
+
   if (!user) {
     return (
-      <DashboardShell currentRoute="/subscription" onNavigate={onNavigate}>
-        <section className="dashboard-panel">
-          <span className="eyebrow">Subscription</span>
-          <h1>Sign in to manage your plan</h1>
-          <button className="primary-link primary-link--button" type="button" onClick={signInWithGoogle}>
-            Sign in with Google
-          </button>
-        </section>
-      </DashboardShell>
+      <section className="dashboard-panel">
+        <span className="eyebrow">Subscription</span>
+        <h1>Sign in to manage your plan</h1>
+        <button className="primary-link primary-link--button" type="button" onClick={signInWithGoogle}>
+          Sign in with Google
+        </button>
+      </section>
     );
   }
 
   return (
-    <DashboardShell currentRoute="/subscription" onNavigate={onNavigate}>
-      <section className="dashboard-panel">
-        <span className="eyebrow">Subscription</span>
-        <h1>Choose your plan</h1>
-        {profile && (
-          <p>
-            Current plan: <strong>{profile.subscriptionTier}</strong> ({profile.subscriptionStatus})
-          </p>
-        )}
-        <div className="subscription-options">
-          <button className="primary-link primary-link--button" type="button" onClick={() => handleCheckout('premium')} disabled={loading}>
-            Upgrade to Premium
-          </button>
-          <button className="primary-link primary-link--button" type="button" onClick={() => handleCheckout('team')} disabled={loading}>
-            Upgrade to Team
-          </button>
-        </div>
-        {error && <p className="form-error">{error}</p>}
-      </section>
-    </DashboardShell>
+    <section className="dashboard-panel">
+      <span className="eyebrow">Subscription</span>
+      <h1>Choose your plan</h1>
+      {profile && (
+        <p>
+          Current plan: <strong>{profile.subscriptionTier}</strong> ({profile.subscriptionStatus})
+        </p>
+      )}
+      <div className="subscription-options">
+        <button
+          className="primary-link primary-link--button"
+          type="button"
+          onClick={() => void handleCheckout('premium')}
+          disabled={starting}
+        >
+          {starting ? 'Starting...' : 'Upgrade to Premium'}
+        </button>
+        <button
+          className="primary-link primary-link--button"
+          type="button"
+          onClick={() => void handleCheckout('team')}
+          disabled={starting}
+        >
+          {starting ? 'Starting...' : 'Upgrade to Team'}
+        </button>
+      </div>
+      {error && <p className="form-error">{error}</p>}
+    </section>
   );
 }
 
 function SearchQuotaDisplay() {
-  const { profile } = useAuth();
+  const { profile, loading } = useAuth();
   const tier = profile?.subscriptionTier ?? 'free';
-  const remaining = profile?.searchCount ?? 0;
-  const resetAt = profile?.searchCountResetAt ? new Date(profile.searchCountResetAt).toLocaleDateString() : '';
+
+  if (loading) {
+    return (
+      <div className="sidebar-quota">
+        <strong>Loading quota...</strong>
+      </div>
+    );
+  }
 
   if (tier === 'premium' || tier === 'team') {
     return (
@@ -558,10 +683,16 @@ function SearchQuotaDisplay() {
     );
   }
 
+  const used = Math.min(profile?.searchCount ?? 0, FREE_SEARCH_LIMIT);
+  const now = new Date();
+  const nextReset = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+
   return (
     <div className="sidebar-quota">
-      <strong>{remaining} / 10 searches</strong>
-      <small>Resets {resetAt}</small>
+      <strong>
+        {used} / {FREE_SEARCH_LIMIT} searches used
+      </strong>
+      <small>Resets {nextReset.toLocaleDateString()}</small>
     </div>
   );
 }
@@ -579,17 +710,14 @@ function ErrorFallback({ error, resetErrorBoundary }: { error: unknown; resetErr
   );
 }
 
-const App = () => {
-  const [loading, setLoading] = useState(false);
-  return (
-    <ErrorBoundary FallbackComponent={ErrorFallback} onReset={() => setLoading(false)}>
-      <AuthProvider>
-        <DocumentProvider>
-          <RoutedApp />
-        </DocumentProvider>
-      </AuthProvider>
-    </ErrorBoundary>
-  );
-};
+const App = () => (
+  <ErrorBoundary FallbackComponent={ErrorFallback}>
+    <AuthProvider>
+      <DocumentProvider>
+        <RoutedApp />
+      </DocumentProvider>
+    </AuthProvider>
+  </ErrorBoundary>
+);
 
 export default App;

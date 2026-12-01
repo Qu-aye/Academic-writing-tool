@@ -1,224 +1,282 @@
-import type { AcademicSource, CitationFilterBucket, CitationResponse, CitationStyle } from '../types.js';
+import type {
+  AcademicSource,
+  CitationFilterBucket,
+  CitationResponse,
+  CitationStyle,
+} from '../types.js';
 
 type FormattedAuthor = { given: string; family: string; literal?: string };
 
-function formatAuthor(author: { given?: string; family?: string; literal?: string }): string {
-  if (author.literal) {
-    return author.literal;
-  }
-  const given = author.given ?? '';
-  const family = author.family ?? '';
-  if (!family) {
-    return given || 'Unknown';
-  }
-  if (!given) {
-    return family;
-  }
-  return `${family}, ${given}`;
+const SUPPORTED_STYLES: CitationStyle[] = ['harvard-ctr', 'apa', 'mla', 'vancouver'];
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
 }
 
-function formatAuthorsHarvardCTR(authors: FormattedAuthor[]): string {
-  if (authors.length === 0) return 'Unknown';
-  if (authors.length === 1) return formatAuthor(authors[0]);
-  if (authors.length === 2) return `${formatAuthor(authors[0])} and ${formatAuthor(authors[1])}`;
-  if (authors.length === 3) return `${formatAuthor(authors[0])}, ${formatAuthor(authors[1])}, and ${formatAuthor(authors[2])}`;
-  return `${formatAuthor(authors[0])} et al.`;
+/** Collapses whitespace, strips wrapping quotes and a trailing full stop. */
+function normalizeText(value: string | undefined, fallback: string): string {
+  if (!value) {
+    return fallback;
+  }
+
+  const normalized = value
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s"'“”‘’]+/, '')
+    .replace(/[\s"'“”‘’]+$/, '')
+    .replace(/\.+$/, '')
+    .trim();
+
+  return normalized || fallback;
 }
 
-function formatAuthorsAPA(authors: FormattedAuthor[]): string {
-  if (authors.length === 0) return 'Unknown';
-  if (authors.length === 1) {
-    const a = authors[0];
-    if (a.literal) return a.literal;
-    return `${a.family}, ${a.given?.[0] ?? ''}.`;
+function initials(given?: string): string {
+  if (!given?.trim()) {
+    return '';
   }
-  if (authors.length === 2) {
-    const a1 = authors[0];
-    const a2 = authors[1];
-    const first = a1.literal ? a1.literal : `${a1.family}, ${a1.given?.[0] ?? ''}.`;
-    const second = a2.literal ? a2.literal : `${a2.family}, ${a2.given?.[0] ?? ''}.`;
-    return `${first}, & ${second}`;
+
+  return given
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((part) => `${part.charAt(0).toUpperCase()}.`)
+    .join(' ');
+}
+
+function toAuthors(source: AcademicSource): FormattedAuthor[] {
+  return source.authors.map((author) => ({
+    given: author.given ?? '',
+    family: author.family ?? '',
+    literal: author.literal,
+  }));
+}
+
+function harvardAuthors(authors: FormattedAuthor[]): string {
+  if (authors.length === 0) {
+    return 'Unknown';
   }
+
+  const formatted = authors.map(
+    (author) => author.literal ?? [author.family, initials(author.given)].filter(Boolean).join(', '),
+  );
+
+  if (formatted.length === 1) {
+    return formatted[0];
+  }
+
+  if (formatted.length <= 3) {
+    return `${formatted.slice(0, -1).join(', ')} and ${formatted[formatted.length - 1]}`;
+  }
+
+  return `${formatted[0]} et al.`;
+}
+
+function apaAuthors(authors: FormattedAuthor[]): string {
+  if (authors.length === 0) {
+    return 'Unknown';
+  }
+
+  const formatted = authors.map(
+    (author) => author.literal ?? [author.family, initials(author.given)].filter(Boolean).join(', '),
+  );
+
+  if (formatted.length === 1) {
+    return formatted[0];
+  }
+
+  if (formatted.length === 2) {
+    return `${formatted[0]}, & ${formatted[1]}`;
+  }
+
+  return `${formatted[0]}, et al.`;
+}
+
+function mlaAuthors(authors: FormattedAuthor[]): string {
+  if (authors.length === 0) {
+    return 'Unknown';
+  }
+
   const first = authors[0];
-  const firstFormatted = first.literal ? first.literal : `${first.family}, ${first.given?.[0] ?? ''}.`;
-  return `${firstFormatted} et al.`;
-}
+  const firstFormatted = first.literal ?? [first.family, first.given].filter(Boolean).join(', ');
 
-function formatAuthorsMLA(authors: FormattedAuthor[]): string {
-  if (authors.length === 0) return 'Unknown';
   if (authors.length === 1) {
-    const a = authors[0];
-    if (a.literal) return a.literal;
-    return `${a.family}, ${a.given}`;
+    return firstFormatted;
   }
+
+  const second = authors[1];
+  const secondFormatted = second.literal ?? [second.given, second.family].filter(Boolean).join(' ');
+
   if (authors.length === 2) {
-    const a1 = authors[0];
-    const a2 = authors[1];
-    const first = a1.literal ? a1.literal : `${a1.family}, ${a1.given}`;
-    const second = a2.literal ? a2.literal : `${a2.given} ${a2.family}`;
-    return `${first}, and ${second}`;
+    return `${firstFormatted}, and ${secondFormatted}`;
   }
-  const first = authors[0];
-  const firstFormatted = first.literal ? first.literal : `${first.family}, ${first.given}`;
+
   return `${firstFormatted}, et al.`;
 }
 
-function formatAuthorsVancouver(authors: FormattedAuthor[]): string {
-  if (authors.length === 0) return 'Unknown';
-  if (authors.length <= 6) {
-    return authors.map((a) => `${a.family ?? a.literal ?? 'Unknown'} ${(a.given ?? '')[0] ?? ''}`).join(', ');
+function vancouverAuthors(authors: FormattedAuthor[]): string {
+  if (authors.length === 0) {
+    return 'Unknown';
   }
-  const firstSix = authors.slice(0, 6).map((a) => `${a.family ?? a.literal ?? 'Unknown'} ${(a.given ?? '')[0] ?? ''}`);
-  return `${firstSix.join(', ')}, et al.`;
-}
 
-function formatTitleHarvardCTR(title: string): string {
-  return title;
-}
+  const formatted = authors.map((author) => {
+    if (author.literal) {
+      return author.literal;
+    }
 
-function formatTitleAPA(title: string): string {
-  return title;
-}
+    return [author.family || 'Unknown', author.given.charAt(0).toUpperCase()]
+      .filter(Boolean)
+      .join(' ');
+  });
 
-function formatTitleMLA(title: string): string {
-  return title;
-}
+  if (formatted.length <= 6) {
+    return formatted.join(', ');
+  }
 
-function formatTitleVancouver(title: string): string {
-  return title;
-}
-
-function formatContainerHarvardCTR(containerTitle?: string, year?: number): string {
-  if (!containerTitle) return '';
-  return year ? `${containerTitle}, ${year}` : containerTitle;
-}
-
-function formatContainerAPA(containerTitle?: string, year?: number): string {
-  if (!containerTitle) return '';
-  return year ? `${containerTitle}, ${year}` : containerTitle;
-}
-
-function formatContainerMLA(containerTitle?: string, year?: number): string {
-  if (!containerTitle) return '';
-  return year ? `${containerTitle}, ${year}` : containerTitle;
-}
-
-function formatContainerVancouver(containerTitle?: string, year?: number): string {
-  if (!containerTitle) return '';
-  return year ? `${containerTitle}; ${year}` : containerTitle;
-}
-
-function formatDOI(doi?: string): string {
-  if (!doi) return '';
-  return `https://doi.org/${doi}`;
-}
-
-function formatURL(url?: string): string {
-  if (!url) return '';
-  return url;
+  return `${formatted.slice(0, 6).join(', ')}, et al`;
 }
 
 function buildHarvardCTR(source: AcademicSource): string {
-  const authors = source.authors.map((a) => ({ given: a.given ?? '', family: a.family ?? '', literal: a.literal }));
-  const authorStr = formatAuthorsHarvardCTR(authors);
-  const title = formatTitleHarvardCTR(source.title);
-  const container = formatContainerHarvardCTR(source.containerTitle, source.year);
-  const link = formatDOI(source.doi) || formatURL(source.url);
-  if (container && link) {
-    return `${authorStr}. "${title}." <i>${container}</i>. ${link}.`;
+  const authors = escapeHtml(harvardAuthors(toAuthors(source)));
+  const year = source.year ? `(${source.year})` : '(no date)';
+  const title = escapeHtml(normalizeText(source.title, 'Untitled work'));
+  const container = source.containerTitle
+    ? escapeHtml(normalizeText(source.containerTitle, ''))
+    : '';
+
+  let entry = container
+    ? `${authors} ${year} ‘${title}’, <i>${container}</i>`
+    : `${authors} ${year} ‘${title}’`;
+
+  if (source.doi) {
+    entry += `, doi: ${escapeHtml(source.doi)}`;
+  } else if (source.url) {
+    entry += `. Available at: ${escapeHtml(source.url)}`;
   }
-  if (container) {
-    return `${authorStr}. "${title}." <i>${container}</i>.`;
-  }
-  if (link) {
-    return `${authorStr}. "${title}." ${link}.`;
-  }
-  return `${authorStr}. "${title}."`;
+
+  return `${entry}.`;
 }
 
 function buildAPA(source: AcademicSource): string {
-  const authors = source.authors.map((a) => ({ given: a.given ?? '', family: a.family ?? '', literal: a.literal }));
-  const authorStr = formatAuthorsAPA(authors);
-  const title = formatTitleAPA(source.title);
-  const container = formatContainerAPA(source.containerTitle, source.year);
-  const link = formatDOI(source.doi) || formatURL(source.url);
-  if (container && link) {
-    return `${authorStr} (${source.year ?? 'n.d.'}). ${title}. <i>${container}</i>. ${link}`;
-  }
+  const authors = escapeHtml(apaAuthors(toAuthors(source)));
+  const year = source.year ?? 'n.d.';
+  const title = escapeHtml(normalizeText(source.title, 'Untitled work'));
+  const container = source.containerTitle
+    ? escapeHtml(normalizeText(source.containerTitle, ''))
+    : '';
+  const link = source.doi
+    ? `https://doi.org/${escapeHtml(source.doi)}`
+    : source.url
+      ? escapeHtml(source.url)
+      : '';
+
+  const parts = [`${authors} (${year}). ${title}.`];
+
   if (container) {
-    return `${authorStr} (${source.year ?? 'n.d.'}). ${title}. <i>${container}</i>.`;
+    parts.push(`<i>${container}</i>.`);
   }
+
   if (link) {
-    return `${authorStr} (${source.year ?? 'n.d.'}). ${title}. ${link}`;
+    parts.push(link);
   }
-  return `${authorStr} (${source.year ?? 'n.d.'}). ${title}.`;
+
+  return parts.join(' ');
 }
 
 function buildMLA(source: AcademicSource): string {
-  const authors = source.authors.map((a) => ({ given: a.given ?? '', family: a.family ?? '', literal: a.literal }));
-  const authorStr = formatAuthorsMLA(authors);
-  const title = formatTitleMLA(source.title);
-  const container = formatContainerMLA(source.containerTitle, source.year);
-  const link = formatDOI(source.doi) || formatURL(source.url);
-  if (container && link) {
-    return `${authorStr}. "${title}." <i>${container}</i>. ${link}.`;
-  }
+  const authors = escapeHtml(mlaAuthors(toAuthors(source)));
+  const title = escapeHtml(normalizeText(source.title, 'Untitled work'));
+  const container = source.containerTitle
+    ? escapeHtml(normalizeText(source.containerTitle, ''))
+    : '';
+  const link = source.doi
+    ? `doi:${escapeHtml(source.doi)}.`
+    : source.url
+      ? `${escapeHtml(source.url)}.`
+      : '';
+
+  let entry = `${authors}. “${title}.”`;
+
   if (container) {
-    return `${authorStr}. "${title}." <i>${container}</i>.`;
+    entry += ` <i>${container}</i>`;
   }
-  if (link) {
-    return `${authorStr}. "${title}." ${link}.`;
+
+  if (source.year) {
+    entry += `, ${source.year}`;
   }
-  return `${authorStr}. "${title}."`;
+
+  entry += '.';
+
+  return link ? `${entry} ${link}` : entry;
 }
 
 function buildVancouver(source: AcademicSource): string {
-  const authors = source.authors.map((a) => ({ given: a.given ?? '', family: a.family ?? '', literal: a.literal }));
-  const authorStr = formatAuthorsVancouver(authors);
-  const title = formatTitleVancouver(source.title);
-  const container = formatContainerVancouver(source.containerTitle, source.year);
-  const link = formatDOI(source.doi) || formatURL(source.url);
-  if (container && link) {
-    return `${authorStr}. ${title}. ${container} ${link}.`;
-  }
+  const authors = escapeHtml(vancouverAuthors(toAuthors(source)));
+  const title = escapeHtml(normalizeText(source.title, 'Untitled work'));
+  const container = source.containerTitle
+    ? escapeHtml(normalizeText(source.containerTitle, ''))
+    : '';
+  const link = source.doi
+    ? `doi: ${escapeHtml(source.doi)}`
+    : source.url
+      ? escapeHtml(source.url)
+      : '';
+
+  const parts = [`${authors}.`, `${title}.`];
+
   if (container) {
-    return `${authorStr}. ${title}. ${container}.`;
+    parts.push(`${container}.`);
   }
+
+  if (source.year) {
+    parts.push(`${source.year}.`);
+  }
+
   if (link) {
-    return `${authorStr}. ${title}. ${link}.`;
+    parts.push(link);
   }
-  return `${authorStr}. ${title}.`;
+
+  return parts.join(' ');
 }
 
 function formatCitation(source: AcademicSource, style: CitationStyle): string {
   switch (style) {
-    case 'harvard-ctr':
-      return buildHarvardCTR(source);
     case 'apa':
       return buildAPA(source);
     case 'mla':
       return buildMLA(source);
     case 'vancouver':
       return buildVancouver(source);
+    case 'harvard-ctr':
     default:
       return buildHarvardCTR(source);
   }
 }
 
 function computeFilterBuckets(sources: AcademicSource[]): CitationFilterBucket[] {
-  const years = sources.map((s) => s.year).filter((y): y is number => typeof y === 'number');
+  const years = sources
+    .map((source) => source.year)
+    .filter((year): year is number => typeof year === 'number');
+
   if (years.length === 0) {
     return [{ label: 'All years', minYear: 0, maxYear: 9999 }];
   }
+
   const minYear = Math.min(...years);
   const maxYear = Math.max(...years);
   const range = maxYear - minYear;
+
   if (range <= 5) {
     return [{ label: 'All years', minYear, maxYear }];
   }
+
   const bucketSize = Math.ceil(range / 3);
   const buckets: CitationFilterBucket[] = [];
   let start = minYear;
+
   while (start <= maxYear) {
     const end = Math.min(start + bucketSize - 1, maxYear);
     buckets.push({
@@ -228,6 +286,7 @@ function computeFilterBuckets(sources: AcademicSource[]): CitationFilterBucket[]
     });
     start = end + 1;
   }
+
   return buckets;
 }
 
@@ -236,22 +295,47 @@ export function generateCitation(
   style: CitationStyle,
   yearFilter?: string,
 ): CitationResponse {
+  const safeStyle: CitationStyle = SUPPORTED_STYLES.includes(style) ? style : 'harvard-ctr';
+
   const filtered = yearFilter
-    ? sources.filter((s) => {
-        if (!s.year) return false;
-        const match = yearFilter.match(/(\d{4})[–\-](\d{4})/);
-        if (!match) return true;
-        const [, min, max] = match;
-        return s.year >= Number(min) && s.year <= Number(max);
+    ? sources.filter((source) => {
+        if (!source.year) {
+          return false;
+        }
+
+        const match = yearFilter.match(/(\d{4})\s*[–-]\s*(\d{4})/);
+
+        if (!match) {
+          return true;
+        }
+
+        const min = Number(match[1]);
+        const max = Number(match[2]);
+
+        return source.year >= min && source.year <= max;
       })
     : sources;
 
-  const bibliographyString = filtered.map((s) => formatCitation(s, style)).join('<br><br>');
-  const filterBuckets = computeFilterBuckets(sources);
+  const ordered =
+    safeStyle === 'apa'
+      ? [...filtered].sort((left, right) => {
+          const leftName = left.authors[0]?.family ?? left.title;
+          const rightName = right.authors[0]?.family ?? right.title;
+          return leftName.localeCompare(rightName);
+        })
+      : filtered;
+
+  const bibliographyString = ordered
+    .map((source, index) => {
+      const entry = formatCitation(source, safeStyle);
+      // Vancouver references are numbered in the order they appear.
+      return safeStyle === 'vancouver' ? `${index + 1}. ${entry}` : entry;
+    })
+    .join('<br><br>');
 
   return {
     bibliographyString,
-    filterBuckets,
-    sourceCount: filtered.length,
+    filterBuckets: computeFilterBuckets(sources),
+    sourceCount: ordered.length,
   };
 }

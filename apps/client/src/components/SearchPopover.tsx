@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
-import { searchAcademicSources, SearchApiError, generateCitation, CitationApiError, } from "../api/search";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { searchAcademicSources, SearchApiError } from "../api/search";
 import { useAuth } from "../context/AuthContext";
 import { useDocument } from "../context/DocumentContext";
-import type { AcademicSource, CitationResponse } from "../types";
+import { formatBibliography } from "../lib/citationFormatting";
+import type { AcademicSource, CitationFilterBucket } from "../types";
 
 type SearchPopoverProps = {
   query: string;
@@ -13,7 +14,7 @@ type SearchPopoverProps = {
 };
 
 const MIN_SEARCH_QUERY_LENGTH = 5;
-const currentYear = 2026;
+const ALL_BUCKETS = "all";
 
 type SortOrder = "recent-past" | "past-recent";
 type YearFilter = "" | "5" | "10" | "all";
@@ -44,14 +45,35 @@ function getSearchErrorMessage(error: unknown, isSignedIn: boolean): string {
   return isSignedIn ? "Search is temporarily unavailable." : "Sign in to search academic sources.";
 }
 
-function getCitationErrorMessage(error: unknown): string {
-  if (error instanceof CitationApiError) {
-    if (error.details) {
-      return error.details;
-    }
-    return `Citation generation failed (${error.status}).`;
+/** Year buckets are derived locally from the fetched results — no second API round trip. */
+function buildYearBuckets(sources: AcademicSource[]): CitationFilterBucket[] {
+  const years = sources
+    .map((source) => source.year)
+    .filter((year): year is number => typeof year === "number");
+
+  if (years.length === 0) {
+    return [];
   }
-  return "Unable to generate citation right now.";
+
+  const minYear = Math.min(...years);
+  const maxYear = Math.max(...years);
+  const range = maxYear - minYear;
+
+  if (range <= 5) {
+    return [{ label: `${minYear}–${maxYear}`, minYear, maxYear }];
+  }
+
+  const bucketSize = Math.ceil(range / 3);
+  const buckets: CitationFilterBucket[] = [];
+  let start = minYear;
+
+  while (start <= maxYear) {
+    const end = Math.min(start + bucketSize - 1, maxYear);
+    buckets.push({ label: `${start}–${end}`, minYear: start, maxYear: end });
+    start = end + 1;
+  }
+
+  return buckets;
 }
 
 function applySortAndFilter(
@@ -59,37 +81,73 @@ function applySortAndFilter(
   sortOrder: SortOrder,
   yearFilter: YearFilter,
 ): AcademicSource[] {
+  const currentYear = new Date().getFullYear();
   let filtered = [...sources];
+
   if (yearFilter === "5") {
-    filtered = filtered.filter((s) => s.year != null && s.year >= currentYear - 5);
+    filtered = filtered.filter((source) => source.year != null && source.year >= currentYear - 5);
   } else if (yearFilter === "10") {
-    filtered = filtered.filter((s) => s.year != null && s.year >= currentYear - 10);
+    filtered = filtered.filter((source) => source.year != null && source.year >= currentYear - 10);
   }
-  filtered.sort((a, b) => {
-    const yearA = a.year ?? 0;
-    const yearB = b.year ?? 0;
-    return sortOrder === "recent-past" ? yearB - yearA : yearA - yearB;
+
+  filtered.sort((left, right) => {
+    const yearLeft = left.year ?? 0;
+    const yearRight = right.year ?? 0;
+    return sortOrder === "recent-past" ? yearRight - yearLeft : yearLeft - yearRight;
   });
+
   return filtered;
 }
 
 export function SearchPopover({ query, visible, top, left, onInsert }: SearchPopoverProps) {
-  const { getIdToken, user } = useAuth();
+  const { getIdToken, user, refreshProfile } = useAuth();
   const { style } = useDocument();
   const [results, setResults] = useState<AcademicSource[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [citation, setCitation] = useState<CitationResponse | null>(null);
-  const [yearFilter, setYearFilter] = useState<string>("");
-  const [citationLoading, setCitationLoading] = useState(false);
-  const [citationError, setCitationError] = useState<string | null>(null);
   const [sortOrder, setSortOrder] = useState<SortOrder>("recent-past");
   const [activeYearFilter, setActiveYearFilter] = useState<YearFilter>("");
+  const [selectedBucket, setSelectedBucket] = useState<string>(ALL_BUCKETS);
   const [dragOffset, setDragOffset] = useState<{ x: number; y: number } | null>(null);
   const [dragging, setDragging] = useState(false);
   const dragStartRef = useRef<{ x: number; y: number } | null>(null);
 
-  const displayedResults = applySortAndFilter(results, sortOrder, activeYearFilter);
+  const displayedResults = useMemo(
+    () => applySortAndFilter(results, sortOrder, activeYearFilter),
+    [activeYearFilter, results, sortOrder],
+  );
+
+  const yearBuckets = useMemo(() => buildYearBuckets(results), [results]);
+
+  const previewSources = useMemo(() => {
+    if (selectedBucket === ALL_BUCKETS) {
+      return displayedResults;
+    }
+
+    const bucket = yearBuckets.find((entry) => entry.label === selectedBucket);
+
+    if (!bucket) {
+      return displayedResults;
+    }
+
+    return displayedResults.filter(
+      (source) =>
+        typeof source.year === "number" &&
+        source.year >= bucket.minYear &&
+        source.year <= bucket.maxYear,
+    );
+  }, [displayedResults, selectedBucket, yearBuckets]);
+
+  const bibliographyHtml = useMemo(() => {
+    if (previewSources.length === 0) {
+      return "";
+    }
+
+    return formatBibliography(
+      previewSources.map((source) => ({ source })),
+      style,
+    );
+  }, [previewSources, style]);
 
   useEffect(() => {
     if (!visible) {
@@ -100,27 +158,28 @@ export function SearchPopover({ query, visible, top, left, onInsert }: SearchPop
   }, [visible]);
 
   useEffect(() => {
+    setSelectedBucket(ALL_BUCKETS);
+  }, [results]);
+
+  useEffect(() => {
     const normalizedQuery = query.trim();
+
     if (!visible || normalizedQuery.length < MIN_SEARCH_QUERY_LENGTH) {
       setResults([]);
       setError(null);
       setLoading(false);
-      setCitation(null);
-      setYearFilter("");
-      setCitationError(null);
       return;
     }
+
     const controller = new AbortController();
     const timeoutId = window.setTimeout(async () => {
       setLoading(true);
       setError(null);
+
       try {
-        const response = await searchAcademicSources(
-          query,
-          controller.signal,
-          getIdToken,
-        );
+        const response = await searchAcademicSources(query, controller.signal, getIdToken);
         setResults(response.results);
+        void refreshProfile();
       } catch (err) {
         if (!controller.signal.aborted) {
           setError(getSearchErrorMessage(err, Boolean(user)));
@@ -132,71 +191,34 @@ export function SearchPopover({ query, visible, top, left, onInsert }: SearchPop
         }
       }
     }, 350);
-    return () => {
-      controller.abort();
-      window.clearTimeout(timeoutId);
-    };
-  }, [getIdToken, query, user, visible]);
 
-  useEffect(() => {
-    const normalizedQuery = query.trim();
-    if (!visible || normalizedQuery.length < MIN_SEARCH_QUERY_LENGTH) {
-      setCitation(null);
-      setYearFilter("");
-      setCitationError(null);
-      return;
-    }
-    const controller = new AbortController();
-    let isCancelled = false;
-    async function fetchCitation() {
-      setCitationLoading(true);
-      setCitationError(null);
-      try {
-        const response = await generateCitation(
-          normalizedQuery,
-          style,
-          yearFilter,
-          controller.signal,
-          getIdToken,
-        );
-        if (!isCancelled) {
-          setCitation(response);
-        }
-      } catch (err) {
-        if (!isCancelled) {
-          setCitationError(getCitationErrorMessage(err));
-          setCitation(null);
-        }
-      } finally {
-        if (!isCancelled) {
-          setCitationLoading(false);
-        }
-      }
-    }
-    const timeoutId = window.setTimeout(fetchCitation, 350);
     return () => {
       controller.abort();
       window.clearTimeout(timeoutId);
-      isCancelled = true;
     };
-  }, [getIdToken, query, style, yearFilter, visible]);
+  }, [getIdToken, query, refreshProfile, user, visible]);
 
   useEffect(() => {
     if (!dragging) {
       return;
     }
+
     function handlePointerMove(event: PointerEvent) {
       if (!dragStartRef.current) return;
-      const dx = event.clientX - dragStartRef.current.x;
-      const dy = event.clientY - dragStartRef.current.y;
-      setDragOffset({ x: dx, y: dy });
+      setDragOffset({
+        x: event.clientX - dragStartRef.current.x,
+        y: event.clientY - dragStartRef.current.y,
+      });
     }
+
     function handlePointerUp() {
       setDragging(false);
       dragStartRef.current = null;
     }
+
     window.addEventListener("pointermove", handlePointerMove);
     window.addEventListener("pointerup", handlePointerUp);
+
     return () => {
       window.removeEventListener("pointermove", handlePointerMove);
       window.removeEventListener("pointerup", handlePointerUp);
@@ -212,6 +234,7 @@ export function SearchPopover({ query, visible, top, left, onInsert }: SearchPop
   if (!visible) {
     return null;
   }
+
   const normalizedQuery = query.trim();
   const popoverTop = dragOffset ? top + dragOffset.y : top;
   const popoverLeft = dragOffset ? left + dragOffset.x : left;
@@ -219,53 +242,50 @@ export function SearchPopover({ query, visible, top, left, onInsert }: SearchPop
   const clampedLeft = Math.max(0, Math.min(popoverLeft, window.innerWidth - 420));
 
   return (
-    <div
-      className="search-popover max-h-[80vh] overflow-y-auto flex flex-col"
-      style={{ top: clampedTop, left: clampedLeft }}
-    >
-      <div
-        className="search-popover__header"
-        onPointerDown={handleDragStart}
-        style={{ cursor: dragging ? "grabbing" : "grab", touchAction: "none", userSelect: "none" }}
-      >
+    <div className="search-popover" style={{ top: clampedTop, left: clampedLeft }}>
+      <div className="search-popover__header" onPointerDown={handleDragStart}>
         <span>Related academic sources</span>
-        <span className="search-popover__drag-handle" aria-hidden="true">⋮⋮</span>
+        <span className="search-popover__drag-handle" aria-hidden="true">
+          ⋮⋮
+        </span>
         <div className="search-popover__controls">
           <select
             className="search-popover__control-select"
             value={sortOrder}
-            onChange={(e) => setSortOrder(e.target.value as SortOrder)}
+            onChange={(event) => setSortOrder(event.target.value as SortOrder)}
           >
-            {sortOptions.map((opt) => (
-              <option key={opt.value} value={opt.value}>{opt.label}</option>
+            {sortOptions.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
             ))}
           </select>
           <select
             className="search-popover__control-select"
             value={activeYearFilter}
-            onChange={(e) => setActiveYearFilter(e.target.value as YearFilter)}
+            onChange={(event) => setActiveYearFilter(event.target.value as YearFilter)}
           >
-            {yearFilterOptions.map((opt) => (
-              <option key={opt.value} value={opt.value}>{opt.label}</option>
+            {yearFilterOptions.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
             ))}
           </select>
         </div>
       </div>
+
       {loading && (
         <p className="search-popover__status">
-          Searching Semantic Scholar, Crossref, PubMed, and Google Scholar...
+          Searching Semantic Scholar, Crossref, PubMed, and OpenAlex...
         </p>
       )}
-      {error && (
-        <p className="search-popover__status search-popover__status--error">
-          {error}
-        </p>
-      )}
+
+      {error && <p className="search-popover__status search-popover__status--error">{error}</p>}
+
       {!loading && !error && results.length === 0 && normalizedQuery.length >= MIN_SEARCH_QUERY_LENGTH && (
-        <p className="search-popover__status">
-          No related sources found for this selection.
-        </p>
+        <p className="search-popover__status">No related sources found for this selection.</p>
       )}
+
       <div className="search-results">
         {displayedResults.map((result) => (
           <button
@@ -277,7 +297,10 @@ export function SearchPopover({ query, visible, top, left, onInsert }: SearchPop
           >
             <strong>{result.title}</strong>
             <span>
-              {result.authors[0]?.family ?? result.authors[0]?.literal ?? result.authors[0]?.given ?? "Unknown author"}
+              {result.authors[0]?.family ??
+                result.authors[0]?.literal ??
+                result.authors[0]?.given ??
+                "Unknown author"}
               {result.year ? ` • ${result.year}` : ""}
               {result.containerTitle ? ` • ${result.containerTitle}` : ""}
             </span>
@@ -285,17 +308,19 @@ export function SearchPopover({ query, visible, top, left, onInsert }: SearchPop
           </button>
         ))}
       </div>
-      {normalizedQuery.length >= MIN_SEARCH_QUERY_LENGTH && (
+
+      {normalizedQuery.length >= MIN_SEARCH_QUERY_LENGTH && bibliographyHtml && (
         <div className="search-popover__citation">
           <div className="search-popover__citation-header">
             <span>Generated Bibliography</span>
-            {citation && citation.filterBuckets?.length > 0 && (
+            {yearBuckets.length > 0 && (
               <select
                 className="search-popover__year-filter"
-                value={yearFilter}
-                onChange={(e) => setYearFilter(e.target.value)}
+                value={selectedBucket}
+                onChange={(event) => setSelectedBucket(event.target.value)}
               >
-                {citation.filterBuckets?.map((bucket) => (
+                <option value={ALL_BUCKETS}>All years</option>
+                {yearBuckets.map((bucket) => (
                   <option key={bucket.label} value={bucket.label}>
                     {bucket.label}
                   </option>
@@ -303,20 +328,10 @@ export function SearchPopover({ query, visible, top, left, onInsert }: SearchPop
               </select>
             )}
           </div>
-          {citationLoading && (
-            <p className="search-popover__status">Generating bibliography...</p>
-          )}
-          {citationError && (
-            <p className="search-popover__status search-popover__status--error">
-              {citationError}
-            </p>
-          )}
-          {!citationLoading && !citationError && citation && citation.bibliographyString && (
-            <div
-              className="search-popover__bibliography"
-              dangerouslySetInnerHTML={{ __html: citation.bibliographyString }}
-            />
-          )}
+          <div
+            className="search-popover__bibliography"
+            dangerouslySetInnerHTML={{ __html: bibliographyHtml }}
+          />
         </div>
       )}
     </div>

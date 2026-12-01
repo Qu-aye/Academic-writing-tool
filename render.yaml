@@ -16,12 +16,20 @@ services:
         sync: false
       - key: CLIENT_ORIGIN
         sync: false
-      - key: STRIPE_SECRET_KEY
+      - key: PAYSTACK_SECRET_KEY
         sync: false
-      - key: STRIPE_WEBHOOK_SECRET
+      - key: PAYSTACK_PREMIUM_AMOUNT_KOBO
+        value: "1999"
+      - key: PAYSTACK_TEAM_AMOUNT_KOBO
+        value: "4999"
+      - key: FREE_TIER_SEARCH_LIMIT
+        value: "10"
+      - key: SMTP_HOST
         sync: false
       - key: SMTP_PORT
         value: "587"
+      - key: SMTP_SECURE
+        value: "false"
       - key: SMTP_USER
         sync: false
       - key: SMTP_PASS
