@@ -61,6 +61,16 @@ export function createApp() {
   // Paystack signs the exact raw payload, so this route must be mounted with a
   // raw body parser before express.json() runs. The verify callback captures the
   // untouched bytes for HMAC verification.
+  // Checkout is a normal JSON endpoint, so it must be mounted (with its own JSON
+  // parser) before the raw-body webhook parser below; otherwise the webhook's
+  // app.use('/api/webhooks/paystack', ...) would consume the body as a Buffer.
+  app.use(
+    '/api/webhooks/paystack/checkout',
+    express.json({ limit: '5mb' }),
+    requireAuth,
+    paystackCheckoutRouter,
+  );
+
   app.use(
     '/api/webhooks/paystack',
     express.raw({
@@ -72,7 +82,6 @@ export function createApp() {
     }),
     paystackWebhookRouter,
   );
-  app.use('/api/webhooks/paystack/checkout', requireAuth, paystackCheckoutRouter);
 
   app.use(express.json({ limit: '5mb' }));
 
