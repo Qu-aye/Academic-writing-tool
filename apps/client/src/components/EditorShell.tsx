@@ -295,31 +295,30 @@ export function EditorShell() {
       return;
     }
 
-    autoLoadRef.current = targetId;
     let cancelled = false;
 
     async function loadDocument() {
       try {
-        if (activeDocumentId) {
-          const result = (await getDocument(activeDocumentId, { getIdToken })) as {
-            document?: SavedDocument;
-          };
+        const loaded = activeDocumentId
+          ? (
+              (await getDocument(activeDocumentId, { getIdToken })) as {
+                document?: SavedDocument;
+              }
+            ).document
+          : ((await listDocuments({ getIdToken })) as { documents?: SavedDocument[] })
+              .documents?.[0];
 
-          if (!cancelled && result.document) {
-            applyDocument(result.document);
+        if (!cancelled) {
+          // Mark the target as loaded only once the request settles. React
+          // StrictMode cancels this run before it finishes, so the guard stays
+          // clear for the replacement run instead of blocking it.
+          autoLoadRef.current = targetId;
+          if (loaded) {
+            applyDocument(loaded);
           }
-          return;
-        }
-
-        const result = (await listDocuments({ getIdToken })) as { documents?: SavedDocument[] };
-        const recent = result.documents?.[0];
-
-        if (!cancelled && recent) {
-          applyDocument(recent);
         }
       } catch (error) {
         if (!cancelled) {
-          autoLoadRef.current = null;
           console.error('Failed to load document:', error);
         }
       }
