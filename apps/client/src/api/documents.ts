@@ -3,6 +3,16 @@ import { apiRequest } from './client';
 
 type AuthOptions = {
   getIdToken?: () => Promise<string | null>;
+  keepalive?: boolean;
+};
+
+export type SavedDocument = {
+  _id: string;
+  title?: string;
+  bodyHtml?: string;
+  citationStyle?: string;
+  citations?: unknown[];
+  version?: number;
 };
 
 export type SavedDocumentPayload = {
@@ -11,7 +21,18 @@ export type SavedDocumentPayload = {
   citationStyle: string;
   citations?: unknown[];
   workspaceId?: string;
+  expectedVersion?: number;
 };
+
+export class DocumentConflictError extends Error {
+  document: SavedDocument | null;
+
+  constructor(document: SavedDocument | null) {
+    super('This document changed elsewhere.');
+    this.name = 'DocumentConflictError';
+    this.document = document;
+  }
+}
 
 export async function parseUploadedDocument(
   file: File,
@@ -56,6 +77,7 @@ export async function saveDocumentState(
     },
     body: JSON.stringify(payload),
     getIdToken: options.getIdToken,
+    keepalive: options.keepalive,
   });
 
   if (!response.ok) {
@@ -107,12 +129,19 @@ export async function updateDocument(
     },
     body: JSON.stringify(payload),
     getIdToken: options.getIdToken,
+    keepalive: options.keepalive,
   });
 
   if (!response.ok) {
-    throw new Error(
-      (await readErrorMessage(response)) ?? `Document update failed with status ${response.status}`,
-    );
+    const body = (await response.json().catch(() => null)) as
+      | { error?: string; document?: SavedDocument }
+      | null;
+
+    if (response.status === 409 && body?.document) {
+      throw new DocumentConflictError(body.document);
+    }
+
+    throw new Error(body?.error ?? `Document update failed with status ${response.status}`);
   }
 
   return response.json();

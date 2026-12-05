@@ -8,6 +8,7 @@ const documentSchema = new Schema(
     bodyHtml: { type: String, required: true },
     citationStyle: { type: String, default: 'harvard-ctr', required: true },
     citations: { type: [Schema.Types.Mixed], default: [] },
+    version: { type: Number, default: 0, required: true },
   },
   { timestamps: true },
 );

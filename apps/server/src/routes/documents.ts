@@ -32,6 +32,7 @@ const documentStateSchema = z.object({
   citationStyle: citationStyleSchema.default('harvard-ctr'),
   citations: citationsSchema.default([]),
   workspaceId: z.string().trim().min(1).max(128).optional(),
+  expectedVersion: z.number().int().min(0).optional(),
 });
 
 function invalidDocumentBody(error: z.ZodError, fallback: string) {
@@ -240,29 +241,58 @@ documentsRouter.patch(
       }
     }
 
+    const update: { $set?: Record<string, unknown>; $inc: { version: number } } = {
+      $inc: { version: 1 },
+    };
+    const setFields: Record<string, unknown> = {};
+
     if (parsed.data.title !== undefined) {
-      document.title = parsed.data.title;
+      setFields.title = parsed.data.title;
     }
 
     if (parsed.data.bodyHtml !== undefined) {
-      document.bodyHtml = sanitizeHtml(parsed.data.bodyHtml);
+      setFields.bodyHtml = sanitizeHtml(parsed.data.bodyHtml);
     }
 
     if (parsed.data.citationStyle !== undefined) {
-      document.citationStyle = parsed.data.citationStyle;
+      setFields.citationStyle = parsed.data.citationStyle;
     }
 
     if (parsed.data.citations !== undefined) {
-      document.citations = parsed.data.citations;
+      setFields.citations = parsed.data.citations;
     }
 
     if (parsed.data.workspaceId !== undefined) {
-      document.workspaceId = parsed.data.workspaceId;
+      setFields.workspaceId = parsed.data.workspaceId;
     }
 
-    await document.save();
+    if (Object.keys(setFields).length > 0) {
+      update.$set = setFields;
+    }
 
-    response.json({ document });
+    const filter: Record<string, unknown> = { _id: parsedId.data };
+    if (parsed.data.expectedVersion !== undefined) {
+      filter.version = parsed.data.expectedVersion;
+    }
+
+    const updated = await DocumentModel.findOneAndUpdate(filter, update, { new: true });
+
+    if (!updated) {
+      const existing = await DocumentModel.findById(parsedId.data);
+
+      if (!existing) {
+        response.status(404).json({ error: 'Document not found.' });
+        return;
+      }
+
+      response.status(409).json({
+        error: 'This document changed elsewhere.',
+        document: existing,
+      });
+      return;
+    }
+
+    response.json({ document: updated });
   }),
 );
 

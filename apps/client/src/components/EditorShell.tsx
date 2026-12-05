@@ -2,11 +2,13 @@ import { ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from '
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import {
+  DocumentConflictError,
   getDocument,
   listDocuments,
   parseUploadedDocument,
   saveDocumentState,
   updateDocument,
+  type SavedDocument,
 } from '../api/documents';
 import { useAuth } from '../context/AuthContext';
 import { CitationToken } from '../editor/CitationToken';
@@ -28,14 +30,6 @@ type PopoverState = {
   visible: boolean;
   top: number;
   left: number;
-};
-
-type SavedDocument = {
-  _id: string;
-  title?: string;
-  bodyHtml?: string;
-  citationStyle?: string;
-  citations?: AcademicSource[];
 };
 
 const EMPTY_DRAFT_HTML =
@@ -84,6 +78,7 @@ export function EditorShell() {
   const [isSaving, setIsSaving] = useState(false);
   const [lastSaved, setLastSaved] = useState<Date | null>(null);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const [conflictDocument, setConflictDocument] = useState<SavedDocument | null>(null);
   const [locatorPrompt, setLocatorPrompt] = useState<{ source: AcademicSource } | null>(null);
   const [locatorDraft, setLocatorDraft] = useState('');
   const [popoverState, setPopoverState] = useState<PopoverState>({
@@ -93,8 +88,10 @@ export function EditorShell() {
   });
 
   const autoSaveTimerRef = useRef<number | null>(null);
+  const idleSaveTimerRef = useRef<number | null>(null);
   const isSavingRef = useRef(false);
   const hasUnsavedChangesRef = useRef(false);
+  const versionRef = useRef<number | undefined>(undefined);
   const locatorPendingRef = useRef(false);
   const selectionRangeRef = useRef<{ from: number; to: number } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -252,11 +249,27 @@ export function EditorShell() {
       return;
     }
 
-    const handleUpdate = () => setHasUnsavedChanges(true);
+    const handleUpdate = () => {
+      setHasUnsavedChanges(true);
+
+      if (idleSaveTimerRef.current) {
+        window.clearTimeout(idleSaveTimerRef.current);
+      }
+
+      idleSaveTimerRef.current = window.setTimeout(() => {
+        if (hasUnsavedChangesRef.current && !isSavingRef.current) {
+          void performSave();
+        }
+      }, 2000);
+    };
     editor.on('update', handleUpdate);
 
     return () => {
       editor.off('update', handleUpdate);
+      if (idleSaveTimerRef.current) {
+        window.clearTimeout(idleSaveTimerRef.current);
+        idleSaveTimerRef.current = null;
+      }
     };
   }, [editor]);
 
@@ -267,6 +280,7 @@ export function EditorShell() {
       }
 
       setDocumentId(document._id);
+      versionRef.current = document.version;
       setDocumentName(document.title?.trim() || 'research-draft');
       editor.commands.setContent(document.bodyHtml ?? EMPTY_DRAFT_HTML);
 
@@ -274,11 +288,14 @@ export function EditorShell() {
         setStyle(document.citationStyle as CitationStyle);
       }
 
-      replaceCitations(Array.isArray(document.citations) ? document.citations : []);
+      replaceCitations(
+        Array.isArray(document.citations) ? (document.citations as AcademicSource[]) : [],
+      );
 
       setLastSaved(new Date());
       setHasUnsavedChanges(false);
       hasUnsavedChangesRef.current = false;
+      setConflictDocument(null);
       setStatusMessage(`Loaded “${document.title?.trim() || 'Untitled document'}”.`);
     },
     [editor, replaceCitations, setStyle],
@@ -352,25 +369,46 @@ export function EditorShell() {
         bodyHtml: editor.getHTML(),
         citationStyle: currentStyle,
         citations,
+        expectedVersion: versionRef.current,
       };
 
       if (currentDocumentId) {
-        await updateDocument(currentDocumentId, payload, { getIdToken });
+        try {
+          const result = (await updateDocument(currentDocumentId, payload, { getIdToken })) as {
+            document?: { _id?: string; version?: number };
+          };
+          const nextVersion = result?.document?.version;
+          if (typeof nextVersion === 'number') {
+            versionRef.current = nextVersion;
+          }
+        } catch (error) {
+          if (error instanceof DocumentConflictError) {
+            setConflictDocument(error.document);
+            setStatusMessage('Edited in another tab.');
+            return;
+          }
+          throw error;
+        }
       } else {
         const result = (await saveDocumentState(payload, { getIdToken })) as {
-          document?: { _id?: string };
+          document?: { _id?: string; version?: number };
         };
         const newId = result?.document?._id;
+        const nextVersion = result?.document?.version;
 
         if (newId) {
           setDocumentId(newId);
           stateRef.current.documentId = newId;
+        }
+        if (typeof nextVersion === 'number') {
+          versionRef.current = nextVersion;
         }
       }
 
       setLastSaved(new Date());
       setHasUnsavedChanges(false);
       hasUnsavedChangesRef.current = false;
+      setConflictDocument(null);
       setStatusMessage('Document saved.');
     } catch (error) {
       setStatusMessage(error instanceof Error ? error.message : 'Save failed.');
@@ -379,6 +417,62 @@ export function EditorShell() {
       setIsSaving(false);
     }
   }, [editor, getIdToken]);
+
+  const flushSave = useCallback(async () => {
+    if (!editor || !hasUnsavedChangesRef.current) {
+      return;
+    }
+
+    const {
+      documentId: currentDocumentId,
+      documentName: currentTitle,
+      style: currentStyle,
+      citations,
+    } = stateRef.current;
+
+    const payload = {
+      title: currentTitle,
+      bodyHtml: editor.getHTML(),
+      citationStyle: currentStyle,
+      citations,
+      expectedVersion: versionRef.current,
+    };
+
+    try {
+      if (currentDocumentId) {
+        await updateDocument(currentDocumentId, payload, { getIdToken, keepalive: true });
+      } else {
+        const result = (await saveDocumentState(payload, { getIdToken, keepalive: true })) as {
+          document?: { _id?: string; version?: number };
+        };
+        const newId = result?.document?._id;
+        if (newId) {
+          setDocumentId(newId);
+          stateRef.current.documentId = newId;
+        }
+        if (typeof result?.document?.version === 'number') {
+          versionRef.current = result.document.version;
+        }
+      }
+    } catch {
+      // Best-effort flush during unload; ignore failures.
+    }
+  }, [editor, getIdToken]);
+
+  const reloadFromConflict = useCallback(() => {
+    if (conflictDocument) {
+      applyDocument(conflictDocument);
+      setConflictDocument(null);
+    }
+  }, [applyDocument, conflictDocument]);
+
+  const keepMineConflict = useCallback(() => {
+    if (conflictDocument) {
+      versionRef.current = conflictDocument.version;
+      setConflictDocument(null);
+      void performSave();
+    }
+  }, [conflictDocument, performSave]);
 
   useEffect(() => {
     if (!editor || !user) {
@@ -398,6 +492,39 @@ export function EditorShell() {
       }
     };
   }, [editor, performSave, user]);
+
+  useEffect(() => {
+    if (!editor || !user) {
+      return;
+    }
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        void flushSave();
+      }
+    };
+
+    const handlePageHide = () => {
+      void flushSave();
+    };
+
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (hasUnsavedChangesRef.current) {
+        event.preventDefault();
+        event.returnValue = '';
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('beforeunload', handleBeforeUnload);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  }, [editor, flushSave, user]);
 
   const commitCitation = useCallback(
     (source: AcademicSource, locator?: string) => {
@@ -567,6 +694,8 @@ export function EditorShell() {
     editor.commands.setContent(EMPTY_DRAFT_HTML);
     autoLoadRef.current = 'recent';
     setDocumentId(null);
+    versionRef.current = undefined;
+    setConflictDocument(null);
     setDocumentName('research-draft');
     setLastSaved(null);
     setHasUnsavedChanges(false);
@@ -678,6 +807,18 @@ export function EditorShell() {
           </button>
           <button type="button" className="ghost-button" onClick={cancelLocator}>
             Cancel
+          </button>
+        </div>
+      )}
+
+      {conflictDocument && (
+        <div className="conflict-bar" role="alert">
+          <span>Edited in another tab.</span>
+          <button type="button" className="ghost-button" onClick={reloadFromConflict}>
+            Reload
+          </button>
+          <button type="button" className="ghost-button ghost-button--accent" onClick={keepMineConflict}>
+            Keep mine
           </button>
         </div>
       )}
