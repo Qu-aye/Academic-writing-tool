@@ -7,9 +7,9 @@ import { DocumentModel } from '../models/Document.js';
 import { WorkspaceModel, type WorkspaceRole } from '../models/Workspace.js';
 import { sanitizeHtml } from '../services/htmlSanitizer.js';
 import { parseUploadedDocument } from '../services/documentParsing.js';
+import { citationsSchema, describeCitationIssue } from '../schemas/citations.js';
 
 const MAX_BODY_HTML_LENGTH = 2_000_000;
-const MAX_CITATIONS = 500;
 const DEFAULT_PAGE_SIZE = 50;
 const MAX_PAGE_SIZE = 100;
 
@@ -30,9 +30,13 @@ const documentStateSchema = z.object({
   title: z.string().trim().min(1).max(200),
   bodyHtml: z.string().min(1).max(MAX_BODY_HTML_LENGTH),
   citationStyle: citationStyleSchema.default('harvard-ctr'),
-  citations: z.array(z.unknown()).max(MAX_CITATIONS).default([]),
+  citations: citationsSchema.default([]),
   workspaceId: z.string().trim().min(1).max(128).optional(),
 });
+
+function invalidDocumentBody(error: z.ZodError, fallback: string) {
+  return describeCitationIssue(error) ?? { error: fallback };
+}
 
 function canWrite(role: WorkspaceRole) {
   return role === 'owner' || role === 'editor';
@@ -98,7 +102,9 @@ documentsRouter.post(
     const parsed = documentStateSchema.safeParse(request.body);
 
     if (!parsed.success) {
-      response.status(400).json({ error: 'Please provide a valid document payload.' });
+      response
+        .status(400)
+        .json(invalidDocumentBody(parsed.error, 'Please provide a valid document payload.'));
       return;
     }
 
@@ -201,7 +207,9 @@ documentsRouter.patch(
     const parsed = documentStateSchema.partial().safeParse(request.body);
 
     if (!parsed.success) {
-      response.status(400).json({ error: 'Please provide a valid document update.' });
+      response
+        .status(400)
+        .json(invalidDocumentBody(parsed.error, 'Please provide a valid document update.'));
       return;
     }
 

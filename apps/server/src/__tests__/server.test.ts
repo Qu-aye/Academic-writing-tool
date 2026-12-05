@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { generateCitation } from '../services/citationGeneration';
 import { sanitizeHtml } from '../services/htmlSanitizer';
 import { UserModel, normalizeSubscriptionStatus } from '../models/User';
+import {
+  academicSourceSchema,
+  citationsSchema,
+  describeCitationIssue,
+} from '../schemas/citations';
 import type { AcademicSource } from '../types';
 
 const source: AcademicSource = {
@@ -61,6 +67,136 @@ describe('generateCitation', () => {
     const result = generateCitation([source], 'chicago' as never);
 
     expect(result.bibliographyString).toContain('(2024)');
+  });
+});
+
+describe('citation payload validation', () => {
+  const storedSource = {
+    id: '10.1000/example',
+    provider: 'crossref' as const,
+    title: 'Adaptation and Evidence',
+    authors: [{ given: 'Ada', family: 'Lovelace' }, { literal: 'The Example Group' }],
+    year: 2024,
+    containerTitle: 'Journal of Examples',
+    doi: '10.1000/example',
+    url: 'https://doi.org/10.1000/example',
+    abstract: 'A short abstract.',
+    pubmedId: '12345678',
+    semanticScholarId: 'abc123',
+  };
+
+  it('accepts a citation source with every field set', () => {
+    const result = academicSourceSchema.safeParse(storedSource);
+
+    expect(result.success).toBe(true);
+  });
+
+  it('accepts a source with only the required fields', () => {
+    const result = citationsSchema.safeParse([
+      {
+        id: 'pubmed-1',
+        provider: 'pubmed',
+        title: 'Minimal Record',
+        authors: [],
+      },
+    ]);
+
+    expect(result.success).toBe(true);
+  });
+
+  it('rejects an unknown provider instead of stripping it', () => {
+    const result = academicSourceSchema.safeParse({
+      ...storedSource,
+      provider: 'google-scholar',
+    });
+
+    expect(result.success).toBe(false);
+  });
+
+  it('rejects a non-integer or out-of-range year', () => {
+    expect(academicSourceSchema.safeParse({ ...storedSource, year: 1200 }).success).toBe(false);
+    expect(academicSourceSchema.safeParse({ ...storedSource, year: 2024.5 }).success).toBe(false);
+    expect(academicSourceSchema.safeParse({ ...storedSource, year: '2024' }).success).toBe(false);
+  });
+
+  it('rejects a URL that cannot be parsed', () => {
+    const result = academicSourceSchema.safeParse({ ...storedSource, url: 'not a url' });
+
+    expect(result.success).toBe(false);
+  });
+
+  it('rejects an empty title and an empty identifier', () => {
+    expect(academicSourceSchema.safeParse({ ...storedSource, title: '   ' }).success).toBe(false);
+    expect(academicSourceSchema.safeParse({ ...storedSource, id: '' }).success).toBe(false);
+  });
+
+  it('caps the number of stored citations', () => {
+    const tooMany = Array.from({ length: 501 }, (_, index) => ({
+      ...storedSource,
+      id: `source-${index}`,
+    }));
+
+    expect(citationsSchema.safeParse(tooMany).success).toBe(false);
+  });
+});
+
+describe('citation validation diagnostics', () => {
+  const documentCitationsSchema = z.object({ citations: citationsSchema });
+
+  function describeRejection(citations: unknown) {
+    const result = documentCitationsSchema.safeParse({ citations });
+
+    if (result.success) {
+      throw new Error('Expected the citations payload to be rejected.');
+    }
+
+    return describeCitationIssue(result.error);
+  }
+
+  it('names the citation index and field that was rejected', () => {
+    const issue = describeRejection([
+      { id: 'first', provider: 'crossref', title: 'Valid' },
+      { id: 'broken', provider: 'crossref', title: 'Broken URL', url: 'not a url' },
+    ]);
+
+    expect(issue?.citationIndex).toBe(1);
+    expect(issue?.field).toBe('url');
+    expect(issue?.error).toContain('Citation 2');
+    expect(issue?.error).toContain('url');
+  });
+
+  it('reports nested fields such as an author name', () => {
+    const issue = describeRejection([
+      { id: 'broken', provider: 'crossref', title: 'Nested', authors: [{ given: 42 }] },
+    ]);
+
+    expect(issue?.citationIndex).toBe(0);
+    expect(issue?.field).toBe('authors.0.given');
+  });
+
+  it('still identifies the citation when the entry itself is not an object', () => {
+    const issue = describeRejection(['not an object']);
+
+    expect(issue?.citationIndex).toBe(0);
+    expect(issue?.error).toContain('Citation 1');
+    expect(issue?.field).toBeUndefined();
+  });
+
+  it('describes a rejected citations array without an index', () => {
+    const issue = describeRejection('not an array');
+
+    expect(issue?.citationIndex).toBeUndefined();
+    expect(issue?.error).toContain('citations payload');
+  });
+
+  it('leaves unrelated validation failures to the generic message', () => {
+    const result = z.object({ title: z.string() }).safeParse({ title: 1 });
+
+    if (result.success) {
+      throw new Error('Expected the payload to be rejected.');
+    }
+
+    expect(describeCitationIssue(result.error)).toBeUndefined();
   });
 });
 
