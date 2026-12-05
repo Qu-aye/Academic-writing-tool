@@ -40,6 +40,11 @@ export async function parseUploadedDocument(
   return response.json() as Promise<DocumentParseResponse>;
 }
 
+async function readErrorMessage(response: Response) {
+  const body = (await response.json().catch(() => null)) as { error?: string } | null;
+  return body?.error;
+}
+
 export async function saveDocumentState(
   payload: SavedDocumentPayload,
   options: AuthOptions = {},
@@ -54,7 +59,9 @@ export async function saveDocumentState(
   });
 
   if (!response.ok) {
-    throw new Error(`Document save failed with status ${response.status}`);
+    throw new Error(
+      (await readErrorMessage(response)) ?? `Document save failed with status ${response.status}`,
+    );
   }
 
   return response.json();
@@ -103,7 +110,9 @@ export async function updateDocument(
   });
 
   if (!response.ok) {
-    throw new Error(`Document update failed with status ${response.status}`);
+    throw new Error(
+      (await readErrorMessage(response)) ?? `Document update failed with status ${response.status}`,
+    );
   }
 
   return response.json();
