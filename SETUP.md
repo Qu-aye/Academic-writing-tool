@@ -105,7 +105,7 @@ If you don't set these up, the contact form will fail silently (or return an err
    CONTACT_TO_EMAIL=admin@example.com
    ```
 
-   **Client (apps/client/.env.development or apps/client/.env):**
+   **Client (same `.env` in project root, `VITE_*` keys):**
    ```bash
    VITE_FIREBASE_API_KEY=your-api-key
    VITE_FIREBASE_AUTH_DOMAIN=your-project.firebaseapp.com
@@ -113,20 +113,17 @@ If you don't set these up, the contact form will fail silently (or return an err
    VITE_FIREBASE_APP_ID=your-app-id
    ```
 
-   **Note**: Vite client environment variables must start with `VITE_` to be exposed to the client.
+   **Note**: Vite client environment variables must start with `VITE_` to be exposed to the client. The client build reads the root `.env` files for both `npm run dev` and `npm run build`, so the `VITE_*` values only need to live in the root `.env`.
 
-3. Create the client .env file:
+3. (Optional) Override individual client values from `apps/client`:
    ```bash
    # From project root:
-   cat > apps/client/.env.development << 'EOF'
-   VITE_FIREBASE_API_KEY=your-api-key
-   VITE_FIREBASE_AUTH_DOMAIN=your-project.firebaseapp.com
+   cat > apps/client/.env.development.local << 'EOF'
    VITE_FIREBASE_PROJECT_ID=your-project-id
-   VITE_FIREBASE_APP_ID=your-app-id
    EOF
    ```
 
-   Or you can set these in your shell before running the dev server.
+   Files under `apps/client/` (`.env`, `.env.local`, `.env.development`, `.env.development.local`, ...) still work and take precedence over the root `.env` for the keys they define. You can also set these in your shell before running the dev server.
 
 ## 6. Install Dependencies
 
@@ -177,7 +174,7 @@ Then set your Paystack webhook URL to the ngrok URL.
 - Restart the dev server after adding environment variables
 
 ### "Firebase: No Firebase App '[DEFAULT]' has been created"
-- Ensure client .env.development (or .env) has all VITE_FIREBASE_* variables
+- Ensure the root `.env` (or an `apps/client/.env*` file) has all VITE_FIREBASE_* variables
 - Check that the Firebase config values are correct
 - Restart the Vite dev server (it reads env vars at startup)
 
