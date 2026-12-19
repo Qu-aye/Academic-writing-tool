@@ -1,6 +1,18 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { generateCitation } from '../services/citationGeneration';
+import {
+  clearEnrichmentCache,
+  enrichSource,
+  normalizeCrossrefWork,
+} from '../services/citationEnrichment';
+import {
+  buildHarvardReference,
+  extractDoi,
+  normalizeDoi,
+  sanitizeAuthors,
+} from '../shared/citationCore';
+import { parsePublisherPdfText } from '../services/publisherPdf';
 import { sanitizeHtml } from '../services/htmlSanitizer';
 import { UserModel, normalizeSubscriptionStatus } from '../models/User';
 import {
@@ -9,6 +21,10 @@ import {
   describeCitationIssue,
 } from '../schemas/citations';
 import type { AcademicSource } from '../types';
+
+beforeEach(() => {
+  clearEnrichmentCache();
+});
 
 const source: AcademicSource = {
   id: '10.1000/example',
@@ -24,7 +40,7 @@ describe('generateCitation', () => {
   it('normalizes quoting and trailing punctuation in titles', () => {
     const result = generateCitation([source], 'harvard-ctr');
 
-    expect(result.bibliographyString).toContain('‘Adaptation and Evidence’');
+    expect(result.bibliographyString).toContain('‘Adaptation and evidence’');
     expect(result.bibliographyString).not.toContain('Evidence..');
   });
 
@@ -68,6 +84,627 @@ describe('generateCitation', () => {
 
     expect(result.bibliographyString).toContain('(2024)');
   });
+
+  it('formats a complete Harvard Cite Them Right journal article', () => {
+    const article: AcademicSource = {
+      id: '10.18535/jmscr/v7i6.85',
+      provider: 'crossref',
+      title:
+        'Psychiatric Morbidity among Geriatric Patients Attending Psychiatric OPD of Tertiary Care Hospital',
+      authors: [
+        { given: 'R. S.', family: 'Manhas' },
+        { given: 'G. S.', family: 'Manhas' },
+        { given: 'A.', family: 'Manhas' },
+        { given: 'J. R.', family: 'Thappa' },
+        { given: 'R.', family: 'Akhter' },
+        { given: 'R.', family: 'Sharma' },
+      ],
+      year: 2019,
+      containerTitle: 'Journal of Medical Science And clinical Research',
+      volume: '7',
+      issue: '6',
+      pages: '491-497',
+      doi: '10.18535/jmscr/v7i6.85',
+    };
+
+    const result = generateCitation([article], 'harvard-ctr');
+
+    expect(result.bibliographyString).toBe(
+      'Manhas, R.S., Manhas, G.S., Manhas, A., Thappa, J.R., Akhter, R. and Sharma, R. (2019) ‘Psychiatric morbidity among geriatric patients attending psychiatric OPD of tertiary care hospital’, <i>Journal of Medical Science and Clinical Research</i>, 7(6), pp. 491–497. Available at: https://doi.org/10.18535/jmscr/v7i6.85.',
+    );
+  });
+
+  it('falls back to an access date when no DOI exists', () => {
+    const result = generateCitation(
+      [
+        {
+          ...source,
+          doi: undefined,
+          url: 'https://example.org/paper',
+          accessDate: '18 December 2026',
+        },
+      ],
+      'harvard-ctr',
+    );
+
+    expect(result.bibliographyString).toContain(
+      '. Available at: https://example.org/paper (Accessed: 18 December 2026).',
+    );
+  });
+});
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+describe('citation metadata enrichment', () => {
+  const crossrefMessage = {
+    DOI: '10.18535/jmscr/v7i6.85',
+    URL: 'https://doi.org/10.18535/jmscr/v7i6.85',
+    title: [
+      'Psychiatric Morbidity among Geriatric Patients Attending Psychiatric OPD of Tertiary Care Hospital',
+    ],
+    'container-title': ['Journal of Medical Science And clinical Research'],
+    author: [
+      { given: 'R. S.', family: 'Manhas' },
+      { given: 'G. S.', family: 'Manhas' },
+      { given: 'A.', family: 'Manhas' },
+      { given: 'J. R.', family: 'Thappa' },
+      { given: 'R.', family: 'Akhter' },
+      { given: 'R.', family: 'Sharma' },
+    ],
+    issued: { 'date-parts': [[2019]] },
+    volume: '7',
+    issue: '6',
+    page: '491-497',
+  };
+
+  it('extracts and normalizes DOIs from text, URLs and prefixes', () => {
+    expect(extractDoi('See doi:10.18535/jmscr/v7i6.85 for details')).toBe(
+      '10.18535/jmscr/v7i6.85',
+    );
+    expect(normalizeDoi('https://dx.doi.org/10.1000/abc')).toBe('10.1000/abc');
+    expect(normalizeDoi('doi: 10.1000/abc.')).toBe('10.1000/abc');
+    expect(extractDoi('no identifier here')).toBeUndefined();
+  });
+
+  it('removes country and affiliation noise from structured authors', () => {
+    const cleaned = sanitizeAuthors([
+      { literal: 'India' },
+      { literal: 'Department of Psychiatry, Tertiary Care Hospital' },
+      { given: 'R. S.', family: 'Manhas' },
+      { given: 'R. S.', family: 'Manhas' },
+      { literal: 'USA' },
+      { literal: 'et al.' },
+    ]);
+
+    expect(cleaned).toEqual([{ given: 'R. S.', family: 'Manhas' }]);
+  });
+
+  it('normalizes a Crossref work into the strict schema', () => {
+    const normalized = normalizeCrossrefWork(crossrefMessage);
+
+    expect(normalized.authors).toHaveLength(6);
+    expect(normalized.authors[0]).toEqual({ family: 'Manhas', given: 'R. S.' });
+    expect(normalized.volume).toBe('7');
+    expect(normalized.issue).toBe('6');
+    expect(normalized.pages).toBe('491–497');
+    expect(normalized.doi).toBe('10.18535/jmscr/v7i6.85');
+  });
+
+  it('enriches a thin search result from Crossref by DOI', async () => {
+    const requested: string[] = [];
+    const fakeFetch = (async (input: RequestInfo | URL) => {
+      requested.push(String(input));
+      return jsonResponse({ message: crossrefMessage });
+    }) as typeof fetch;
+
+    const enriched = await enrichSource(
+      {
+        id: '10.18535/jmscr/v7i6.85',
+        provider: 'semantic-scholar',
+        title: 'Psychiatric morbidity among geriatric patients',
+        authors: [{ literal: 'India' }, { given: 'R. S.', family: 'Manhas' }],
+        year: 2019,
+        containerTitle: 'Journal of Medical Science And clinical Research',
+        doi: 'doi: 10.18535/jmscr/v7i6.85',
+      },
+      { fetchImpl: fakeFetch, timeoutMs: 200 },
+    );
+
+    expect(requested[0]).toBe(
+      'https://api.crossref.org/works/10.18535%2Fjmscr%2Fv7i6.85',
+    );
+    expect(enriched.authors).toHaveLength(6);
+    expect(enriched.authors[0]).toEqual({ given: 'R. S.', family: 'Manhas' });
+    expect(enriched.volume).toBe('7');
+    expect(enriched.issue).toBe('6');
+    expect(enriched.pages).toBe('491–497');
+    expect(enriched.doi).toBe('10.18535/jmscr/v7i6.85');
+  });
+
+  it('falls back to OpenAlex when Crossref returns 404', async () => {
+    const requested: string[] = [];
+    const fakeFetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      requested.push(url);
+
+      if (url.includes('api.crossref.org')) {
+        return jsonResponse({}, 404);
+      }
+
+      return jsonResponse({
+        title: 'Fallback Paper',
+        publication_year: 2021,
+        authorships: [{ author: { display_name: 'Ada Lovelace' } }],
+        primary_location: { source: { display_name: 'Journal of Fallbacks' } },
+        biblio: { volume: '3', issue: '2', first_page: '10', last_page: '20' },
+        doi: 'https://doi.org/10.1000/fallback',
+      });
+    }) as typeof fetch;
+
+    const enriched = await enrichSource(
+      {
+        id: '10.1000/fallback',
+        provider: 'openalex',
+        title: 'Fallback Paper',
+        authors: [],
+        doi: '10.1000/fallback',
+      },
+      { fetchImpl: fakeFetch, timeoutMs: 200 },
+    );
+
+    expect(requested.some((url) => url.includes('api.openalex.org/works/'))).toBe(true);
+    expect(enriched.authors).toEqual([{ family: 'Lovelace', given: 'Ada' }]);
+    expect(enriched.volume).toBe('3');
+    expect(enriched.issue).toBe('2');
+    expect(enriched.pages).toBe('10–20');
+    expect(enriched.containerTitle).toBe('Journal of Fallbacks');
+  });
+
+  it('caches a DOI result and refetches it only after the TTL expires', async () => {
+    let calls = 0;
+    const fakeFetch = (async () => {
+      calls += 1;
+      return jsonResponse({ message: crossrefMessage });
+    }) as typeof fetch;
+    const start = new Date('2026-12-18T12:00:00Z');
+    const input: AcademicSource = {
+      id: '10.18535/jmscr/v7i6.85',
+      provider: 'crossref',
+      title: 'Thin title',
+      authors: [],
+      doi: '10.18535/jmscr/v7i6.85',
+    };
+
+    const first = await enrichSource(input, { fetchImpl: fakeFetch, now: start });
+    const second = await enrichSource(
+      { ...input, doi: '10.18535/JMSCR/v7i6.85' },
+      { fetchImpl: fakeFetch, now: new Date(start.getTime() + 60_000) },
+    );
+
+    expect(calls).toBe(1);
+    expect(first.authors).toHaveLength(6);
+    expect(second.authors).toHaveLength(6);
+    expect(second.pages).toBe('491–497');
+
+    const third = await enrichSource(input, {
+      fetchImpl: fakeFetch,
+      now: new Date(start.getTime() + 11 * 60_000),
+    });
+
+    expect(calls).toBe(2);
+    expect(third.pages).toBe('491–497');
+  });
+
+  it('sanitizes authors without network calls when no DOI exists', async () => {
+    let called = false;
+    const fakeFetch = (async () => {
+      called = true;
+      return jsonResponse({});
+    }) as typeof fetch;
+
+    const enriched = await enrichSource(
+      {
+        id: 'no-doi',
+        provider: 'pubmed',
+        title: 'No DOI Paper',
+        authors: [{ literal: 'India' }, { given: 'Ada', family: 'Lovelace' }],
+      },
+      { fetchImpl: fakeFetch },
+    );
+
+    expect(called).toBe(false);
+    expect(enriched.authors).toEqual([{ given: 'Ada', family: 'Lovelace' }]);
+  });
+});
+
+describe('publisher PDF fallback', () => {
+  const firstPageText = `
+Rameshwar S Manhas et al JMSCR Volume 07 Issue 06 June 2019 Page 491
+JMSCR Vol||07||Issue||06||Page 491-497||June
+2019
+Original Research Article
+Psychiatric Morbidity among Geriatric Patients Attending Psychiatric OPD
+of Tertiary Care Hospital
+
+Authors
+Rameshwar S Manhas
+1
+,
+ 
+Gaurav S Manhas
+2*
+, Angli Manhas
+3
+, Jagdish R Thappa
+4 
+Rukhsana Akhter
+5
+,
+ 
+Rishabh Sharma
+6 
+1
+Senior Resident, Department of Psychiatry, Government Medical College, Jammu, J&K, India 
+2
+Resident, Department of Radiodiagnosis, Government Medical College Jammu, J&K, India
+`;
+
+  const corruptCrossrefMessage = {
+    DOI: '10.18535/jmscr/v7i6.85',
+    URL: 'https://doi.org/10.18535/jmscr/v7i6.85',
+    title: [
+      'Psychiatric Morbidity among Geriatric Patients Attending Psychiatric OPD of Tertiary Care Hospital',
+    ],
+    'container-title': ['Journal of Medical Science And clinical Research'],
+    author: [
+      {
+        name: 'Senior Resident, Department of Psychiatry, Government Medical College, Jammu, J&K, India',
+      },
+      { given: 'Rameshwar S', family: 'Manhas' },
+    ],
+    issued: { 'date-parts': [[2019]] },
+    volume: '7',
+    issue: '6',
+  };
+
+  const partialOpenAlexWork = {
+    title:
+      'Psychiatric Morbidity among Geriatric Patients Attending Psychiatric OPD of Tertiary Care Hospital',
+    publication_year: 2019,
+    authorships: [{ author: { display_name: 'Rameshwar Singh Manhas' } }],
+    primary_location: { source: { display_name: 'Journal of Medical Science And clinical Research' } },
+    biblio: { volume: '7', issue: '6', first_page: null, last_page: null },
+    doi: 'https://doi.org/10.18535/jmscr/v7i6.85',
+  };
+
+  const expectedAuthors = [
+    { given: 'Rameshwar S', family: 'Manhas' },
+    { given: 'Gaurav S', family: 'Manhas' },
+    { given: 'Angli', family: 'Manhas' },
+    { given: 'Jagdish R', family: 'Thappa' },
+    { given: 'Rukhsana', family: 'Akhter' },
+    { given: 'Rishabh', family: 'Sharma' },
+  ];
+
+  function createFallbackFetch(requested: string[]) {
+    return (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      requested.push(url);
+
+      if (url.includes('api.crossref.org')) {
+        return jsonResponse({ message: corruptCrossrefMessage });
+      }
+
+      if (url.includes('api.openalex.org')) {
+        return jsonResponse(partialOpenAlexWork);
+      }
+
+      if (url === 'https://doi.org/10.18535/jmscr/v7i6.85') {
+        return new Response('%PDF-1.4 fake pdf bytes', {
+          status: 200,
+          headers: { 'Content-Type': 'application/pdf' },
+        });
+      }
+
+      return jsonResponse({}, 404);
+    }) as typeof fetch;
+  }
+
+  it('parses the full byline and page range from the publisher PDF text', () => {
+    const parsed = parsePublisherPdfText(firstPageText);
+
+    expect(parsed.pages).toBe('491–497');
+    expect(parsed.authors).toEqual(expectedAuthors);
+  });
+
+  it('completes the real incomplete DOI record from the publisher PDF', async () => {
+    const requested: string[] = [];
+    const fakeFetch = createFallbackFetch(requested);
+
+    const enriched = await enrichSource(
+      {
+        id: '10.18535/jmscr/v7i6.85',
+        provider: 'semantic-scholar',
+        title:
+          'Psychiatric Morbidity among Geriatric Patients Attending Psychiatric OPD of Tertiary Care Hospital',
+        authors: [{ literal: 'India' }, { given: 'R. S.', family: 'Manhas' }],
+        year: 2019,
+        containerTitle: 'Journal of Medical Science And clinical Research',
+        doi: '10.18535/jmscr/v7i6.85',
+      },
+      {
+        fetchImpl: fakeFetch,
+        extractPdfText: async () => firstPageText,
+        timeoutMs: 200,
+      },
+    );
+
+    expect(requested).toContain('https://doi.org/10.18535/jmscr/v7i6.85');
+    expect(enriched.authors).toEqual(expectedAuthors);
+    expect(enriched.volume).toBe('7');
+    expect(enriched.issue).toBe('6');
+    expect(enriched.pages).toBe('491–497');
+    expect(enriched.doi).toBe('10.18535/jmscr/v7i6.85');
+    expect(buildHarvardReference(enriched)).toBe(
+      'Manhas, R.S., Manhas, G.S., Manhas, A., Thappa, J.R., Akhter, R. and Sharma, R. (2019) ‘Psychiatric morbidity among geriatric patients attending psychiatric OPD of tertiary care hospital’, <i>Journal of Medical Science and Clinical Research</i>, 7(6), pp. 491–497. Available at: https://doi.org/10.18535/jmscr/v7i6.85.',
+    );
+  });
+
+  it('caches the publisher PDF fallback so repeated lookups reuse it', async () => {
+    const requested: string[] = [];
+    const fakeFetch = createFallbackFetch(requested);
+    const input: AcademicSource = {
+      id: '10.18535/jmscr/v7i6.85',
+      provider: 'semantic-scholar',
+      title:
+        'Psychiatric Morbidity among Geriatric Patients Attending Psychiatric OPD of Tertiary Care Hospital',
+      authors: [],
+      year: 2019,
+      containerTitle: 'Journal of Medical Science And clinical Research',
+      doi: '10.18535/jmscr/v7i6.85',
+    };
+    const options = {
+      fetchImpl: fakeFetch,
+      extractPdfText: async () => firstPageText,
+      timeoutMs: 200,
+    };
+
+    const first = await enrichSource(input, options);
+    const second = await enrichSource(input, options);
+
+    expect(second.authors).toEqual(first.authors);
+    expect(second.pages).toBe('491–497');
+    expect(requested.filter((url) => url.includes('api.crossref.org'))).toHaveLength(1);
+    expect(requested.filter((url) => url.includes('api.openalex.org'))).toHaveLength(1);
+    expect(requested.filter((url) => url.startsWith('https://doi.org/'))).toHaveLength(1);
+  });
+
+  it('does not request the publisher PDF when authors and pages are present', async () => {
+    const requested: string[] = [];
+    const fakeFetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      requested.push(url);
+      return jsonResponse({
+        message: {
+          ...corruptCrossrefMessage,
+          author: [{ given: 'Ada', family: 'Lovelace' }],
+          page: '10-20',
+        },
+      });
+    }) as typeof fetch;
+
+    await enrichSource(
+      {
+        id: '10.1000/complete',
+        provider: 'crossref',
+        title: 'Complete Paper',
+        authors: [],
+        doi: '10.1000/complete',
+      },
+      { fetchImpl: fakeFetch, extractPdfText: async () => firstPageText },
+    );
+
+    expect(requested.some((url) => url.startsWith('https://doi.org/'))).toBe(false);
+  });
+
+  it('ignores a DOI target that is not a PDF or points to a private host', async () => {
+    const privateTarget = new Response('%PDF-1.4 fake', {
+      headers: { 'Content-Type': 'application/pdf' },
+    });
+    Object.defineProperty(privateTarget, 'url', { value: 'http://127.0.0.1/paper.pdf' });
+
+    for (const target of [
+      new Response('<html></html>', { headers: { 'Content-Type': 'text/html' } }),
+      privateTarget,
+    ]) {
+      const fakeFetch = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+
+        if (url.includes('api.crossref.org') || url.includes('api.openalex.org')) {
+          return jsonResponse({}, 404);
+        }
+
+        return target;
+      }) as typeof fetch;
+
+      const enriched = await enrichSource(
+        {
+          id: '10.1000/no-pdf',
+          provider: 'crossref',
+          title: 'No PDF',
+          authors: [],
+          doi: '10.1000/no-pdf',
+        },
+        { fetchImpl: fakeFetch, extractPdfText: async () => firstPageText, timeoutMs: 200 },
+      );
+
+      expect(enriched.authors).toEqual([]);
+      expect(enriched.pages).toBeUndefined();
+    }
+  });
+
+  it('does not follow a DOI redirect to a private host', async () => {
+    const requested: string[] = [];
+    const fakeFetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      requested.push(url);
+
+      if (url.includes('api.crossref.org') || url.includes('api.openalex.org')) {
+        return jsonResponse({}, 404);
+      }
+
+      return new Response(null, {
+        status: 302,
+        headers: { Location: 'http://127.0.0.1/paper.pdf' },
+      });
+    }) as typeof fetch;
+
+    const enriched = await enrichSource(
+      {
+        id: '10.1000/private-redirect',
+        provider: 'crossref',
+        title: 'Private Redirect',
+        authors: [],
+        doi: '10.1000/private-redirect',
+      },
+      { fetchImpl: fakeFetch, extractPdfText: async () => firstPageText, timeoutMs: 200 },
+    );
+
+    expect(requested).toEqual([
+      'https://api.crossref.org/works/10.1000%2Fprivate-redirect',
+      'https://api.openalex.org/works/https://doi.org/10.1000/private-redirect',
+      'https://doi.org/10.1000/private-redirect',
+    ]);
+    expect(enriched.authors).toEqual([]);
+    expect(enriched.pages).toBeUndefined();
+  });
+
+  it('follows a DOI redirect to another public host', async () => {
+    const requested: string[] = [];
+    const fakeFetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      requested.push(url);
+
+      if (url.includes('api.crossref.org') || url.includes('api.openalex.org')) {
+        return jsonResponse({}, 404);
+      }
+
+      if (url === 'https://doi.org/10.1000/redirect') {
+        return new Response(null, {
+          status: 302,
+          headers: { Location: 'https://publisher.example/paper.pdf' },
+        });
+      }
+
+      if (url === 'https://publisher.example/paper.pdf') {
+        return new Response('%PDF-1.4 fake', {
+          headers: { 'Content-Type': 'application/pdf' },
+        });
+      }
+
+      return jsonResponse({}, 404);
+    }) as typeof fetch;
+
+    const enriched = await enrichSource(
+      {
+        id: '10.1000/redirect',
+        provider: 'crossref',
+        title: 'Redirected PDF',
+        authors: [],
+        doi: '10.1000/redirect',
+      },
+      {
+        fetchImpl: fakeFetch,
+        extractPdfText: async () => firstPageText,
+        timeoutMs: 200,
+      },
+    );
+
+    expect(requested).toContain('https://publisher.example/paper.pdf');
+    expect(enriched.authors).toEqual(expectedAuthors);
+    expect(enriched.pages).toBe('491–497');
+  });
+
+  it('rejects a publisher PDF larger than the download limit', async () => {
+    let extractCalled = false;
+    const oversized = new Uint8Array(10 * 1024 * 1024 + 1);
+    oversized.set([0x25, 0x50, 0x44, 0x46, 0x2d]);
+    const fakeFetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+
+      if (url.includes('api.crossref.org') || url.includes('api.openalex.org')) {
+        return jsonResponse({}, 404);
+      }
+
+      return new Response(oversized, {
+        headers: { 'Content-Type': 'application/pdf' },
+      });
+    }) as typeof fetch;
+
+    const enriched = await enrichSource(
+      {
+        id: '10.1000/oversized',
+        provider: 'crossref',
+        title: 'Oversized PDF',
+        authors: [],
+        doi: '10.1000/oversized',
+      },
+      {
+        fetchImpl: fakeFetch,
+        extractPdfText: async () => {
+          extractCalled = true;
+          return firstPageText;
+        },
+        timeoutMs: 200,
+      },
+    );
+
+    expect(extractCalled).toBe(false);
+    expect(enriched.authors).toEqual([]);
+    expect(enriched.pages).toBeUndefined();
+  });
+
+  it('stops waiting when the PDF download times out', async () => {
+    const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+
+      if (url.includes('api.crossref.org') || url.includes('api.openalex.org')) {
+        return jsonResponse({}, 404);
+      }
+
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('%PDF-1.4'));
+          init?.signal?.addEventListener('abort', () => {
+            controller.error(new Error('Download aborted.'));
+          });
+        },
+      });
+
+      return new Response(stream, {
+        headers: { 'Content-Type': 'application/pdf' },
+      });
+    }) as typeof fetch;
+
+    const enriched = await enrichSource(
+      {
+        id: '10.1000/slow-download',
+        provider: 'crossref',
+        title: 'Slow PDF',
+        authors: [],
+        doi: '10.1000/slow-download',
+      },
+      { fetchImpl: fakeFetch, extractPdfText: async () => firstPageText, timeoutMs: 50 },
+    );
+
+    expect(enriched.authors).toEqual([]);
+    expect(enriched.pages).toBeUndefined();
+  });
 });
 
 describe('citation payload validation', () => {
@@ -78,6 +715,11 @@ describe('citation payload validation', () => {
     authors: [{ given: 'Ada', family: 'Lovelace' }, { literal: 'The Example Group' }],
     year: 2024,
     containerTitle: 'Journal of Examples',
+    volume: '12',
+    issue: '3',
+    pages: '45-60',
+    articleNumber: 'e12345',
+    accessDate: '18 December 2026',
     doi: '10.1000/example',
     url: 'https://doi.org/10.1000/example',
     abstract: 'A short abstract.',

@@ -14,6 +14,11 @@ export type AcademicSource = {
   authors: AuthorName[];
   year?: number;
   containerTitle?: string;
+  volume?: string;
+  issue?: string;
+  pages?: string;
+  articleNumber?: string;
+  accessDate?: string;
   doi?: string;
   url?: string;
   abstract?: string;
