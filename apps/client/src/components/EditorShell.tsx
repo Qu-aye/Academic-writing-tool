@@ -244,35 +244,6 @@ export function EditorShell() {
     editor.view.dispatch(transaction);
   }, [clearVersion, editor]);
 
-  useEffect(() => {
-    if (!editor) {
-      return;
-    }
-
-    const handleUpdate = () => {
-      setHasUnsavedChanges(true);
-
-      if (idleSaveTimerRef.current) {
-        window.clearTimeout(idleSaveTimerRef.current);
-      }
-
-      idleSaveTimerRef.current = window.setTimeout(() => {
-        if (hasUnsavedChangesRef.current && !isSavingRef.current) {
-          void performSave();
-        }
-      }, 2000);
-    };
-    editor.on('update', handleUpdate);
-
-    return () => {
-      editor.off('update', handleUpdate);
-      if (idleSaveTimerRef.current) {
-        window.clearTimeout(idleSaveTimerRef.current);
-        idleSaveTimerRef.current = null;
-      }
-    };
-  }, [editor]);
-
   const applyDocument = useCallback(
     (document: SavedDocument) => {
       if (!editor) {
@@ -348,116 +319,113 @@ export function EditorShell() {
     };
   }, [activeDocumentId, applyDocument, editor, getIdToken, user]);
 
-  const performSave = useCallback(async () => {
-    if (!editor || isSavingRef.current) {
-      return;
-    }
+  const performSave = useCallback(
+    async (options?: { keepalive?: boolean; silent?: boolean }) => {
+      if (!editor || isSavingRef.current) {
+        return;
+      }
 
-    isSavingRef.current = true;
-    setIsSaving(true);
+      const { keepalive = false, silent = false } = options ?? {};
 
-    try {
-      const {
-        documentId: currentDocumentId,
-        documentName: currentTitle,
-        style: currentStyle,
-        citations,
-      } = stateRef.current;
+      isSavingRef.current = true;
+      setIsSaving(true);
 
-      const payload = {
-        title: currentTitle,
-        bodyHtml: editor.getHTML(),
-        citationStyle: currentStyle,
-        citations,
-        expectedVersion: versionRef.current,
-      };
+      try {
+        const {
+          documentId: currentDocumentId,
+          documentName: currentTitle,
+          style: currentStyle,
+          citations,
+        } = stateRef.current;
 
-      if (currentDocumentId) {
-        try {
-          const result = (await updateDocument(currentDocumentId, payload, { getIdToken })) as {
-            document?: { _id?: string; version?: number };
-          };
+        const payload = {
+          title: currentTitle,
+          bodyHtml: editor.getHTML(),
+          citationStyle: currentStyle,
+          citations,
+          expectedVersion: versionRef.current,
+        };
+
+        if (currentDocumentId) {
+          const result = (await updateDocument(currentDocumentId, payload, {
+            getIdToken,
+            keepalive,
+          })) as { document?: { _id?: string; version?: number } };
           const nextVersion = result?.document?.version;
           if (typeof nextVersion === 'number') {
             versionRef.current = nextVersion;
           }
-        } catch (error) {
-          if (error instanceof DocumentConflictError) {
-            setConflictDocument(error.document);
-            setStatusMessage('Edited in another tab.');
-            return;
+        } else {
+          const result = (await saveDocumentState(payload, { getIdToken, keepalive })) as {
+            document?: { _id?: string; version?: number };
+          };
+          const newId = result?.document?._id;
+          const nextVersion = result?.document?.version;
+
+          if (newId) {
+            setDocumentId(newId);
+            stateRef.current.documentId = newId;
           }
-          throw error;
+          if (typeof nextVersion === 'number') {
+            versionRef.current = nextVersion;
+          }
         }
-      } else {
-        const result = (await saveDocumentState(payload, { getIdToken })) as {
-          document?: { _id?: string; version?: number };
-        };
-        const newId = result?.document?._id;
-        const nextVersion = result?.document?.version;
 
-        if (newId) {
-          setDocumentId(newId);
-          stateRef.current.documentId = newId;
+        setLastSaved(new Date());
+        setHasUnsavedChanges(false);
+        hasUnsavedChangesRef.current = false;
+        setConflictDocument(null);
+        if (!silent) {
+          setStatusMessage('Document saved.');
         }
-        if (typeof nextVersion === 'number') {
-          versionRef.current = nextVersion;
+      } catch (error) {
+        if (error instanceof DocumentConflictError) {
+          setConflictDocument(error.document);
+        } else if (!silent) {
+          setStatusMessage(error instanceof Error ? error.message : 'Save failed.');
         }
+      } finally {
+        isSavingRef.current = false;
+        setIsSaving(false);
       }
+    },
+    [editor, getIdToken],
+  );
 
-      setLastSaved(new Date());
-      setHasUnsavedChanges(false);
-      hasUnsavedChangesRef.current = false;
-      setConflictDocument(null);
-      setStatusMessage('Document saved.');
-    } catch (error) {
-      setStatusMessage(error instanceof Error ? error.message : 'Save failed.');
-    } finally {
-      isSavingRef.current = false;
-      setIsSaving(false);
+  const flushSave = useCallback(() => {
+    if (hasUnsavedChangesRef.current) {
+      void performSave({ keepalive: true, silent: true });
     }
-  }, [editor, getIdToken]);
+  }, [performSave]);
 
-  const flushSave = useCallback(async () => {
-    if (!editor || !hasUnsavedChangesRef.current) {
+  useEffect(() => {
+    if (!editor) {
       return;
     }
 
-    const {
-      documentId: currentDocumentId,
-      documentName: currentTitle,
-      style: currentStyle,
-      citations,
-    } = stateRef.current;
+    const handleUpdate = () => {
+      setHasUnsavedChanges(true);
 
-    const payload = {
-      title: currentTitle,
-      bodyHtml: editor.getHTML(),
-      citationStyle: currentStyle,
-      citations,
-      expectedVersion: versionRef.current,
-    };
-
-    try {
-      if (currentDocumentId) {
-        await updateDocument(currentDocumentId, payload, { getIdToken, keepalive: true });
-      } else {
-        const result = (await saveDocumentState(payload, { getIdToken, keepalive: true })) as {
-          document?: { _id?: string; version?: number };
-        };
-        const newId = result?.document?._id;
-        if (newId) {
-          setDocumentId(newId);
-          stateRef.current.documentId = newId;
-        }
-        if (typeof result?.document?.version === 'number') {
-          versionRef.current = result.document.version;
-        }
+      if (idleSaveTimerRef.current) {
+        window.clearTimeout(idleSaveTimerRef.current);
       }
-    } catch {
-      // Best-effort flush during unload; ignore failures.
-    }
-  }, [editor, getIdToken]);
+
+      idleSaveTimerRef.current = window.setTimeout(() => {
+        if (hasUnsavedChangesRef.current && !isSavingRef.current) {
+          void performSave();
+        }
+      }, 2000);
+    };
+    editor.on('update', handleUpdate);
+
+    return () => {
+      editor.off('update', handleUpdate);
+      if (idleSaveTimerRef.current) {
+        window.clearTimeout(idleSaveTimerRef.current);
+        idleSaveTimerRef.current = null;
+      }
+    };
+  }, [editor, performSave]);
 
   const reloadFromConflict = useCallback(() => {
     if (conflictDocument) {
@@ -534,7 +502,7 @@ export function EditorShell() {
 
       const targetPosition = selectionRangeRef.current.to;
       const citationId = upsertCitation(source);
-      const citationNumber = getNumberForNewCitation(bibliography.length);
+      const citationNumber = bibliography.length + 1;
 
       const citationLabel = formatInlineCitation(source, style, citationNumber, locator);
 
@@ -643,6 +611,7 @@ export function EditorShell() {
       editor.commands.setContent(parsedDocument.html);
       setDocumentName(parsedDocument.fileName);
       setDocumentId(null);
+      versionRef.current = undefined;
       setHasUnsavedChanges(true);
       setStatusMessage(
         `Imported ${parsedDocument.fileName} (${parsedDocument.fileType.toUpperCase()}).`,
@@ -841,7 +810,3 @@ export function EditorShell() {
   );
 }
 
-/** Citation numbers start at 1, so a new entry is always one past the current length. */
-function getNumberForNewCitation(currentLength: number) {
-  return currentLength + 1;
-}
