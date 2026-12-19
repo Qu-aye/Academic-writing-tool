@@ -1379,13 +1379,84 @@ button {
 }
 
 .bibliography-sources li {
+  display: block;
+  color: var(--ink);
+  font-size: 0.9rem;
+  line-height: 1.4;
+}
+
+.bibliography-sources__item {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 10px;
+}
+
+.bibliography-sources__meta {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.bibliography-sources__warning {
+  color: #9a6b1a;
+  font-size: 0.76rem;
+}
+
+.bibliography-sources__actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 6px;
+}
+
+.bibliography-sources__edit {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 0.76rem;
+}
+
+.bibliography-sources__edit:hover {
+  border-color: var(--accent);
   color: var(--ink);
-  font-size: 0.9rem;
-  line-height: 1.4;
+}
+
+.bibliography-sources__form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.bibliography-sources__form label {
+  display: grid;
+  gap: 3px;
+  color: var(--muted);
+  font-size: 0.74rem;
+}
+
+.bibliography-sources__form input {
+  min-width: 0;
+  padding: 5px 7px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--canvas);
+  color: var(--ink);
+  font-size: 0.82rem;
+}
+
+.bibliography-sources__form-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 6px;
 }
 
 .bibliography-sources__remove {

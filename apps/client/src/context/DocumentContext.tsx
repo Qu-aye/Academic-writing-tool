@@ -16,6 +16,7 @@ type DocumentContextValue = {
   upsertCitation: (source: AcademicSource) => string;
   getCitationNumber: (citationId: string) => number | undefined;
   removeCitation: (citationId: string) => void;
+  updateCitation: (citationId: string, updates: Partial<AcademicSource>) => void;
   replaceCitations: (sources: AcademicSource[]) => void;
   clearCitations: () => void;
   clearVersion: number;
@@ -95,6 +96,24 @@ export function DocumentProvider({ children }: PropsWithChildren) {
     setCitationOrder((current) => current.filter((id) => id !== citationId));
   }, []);
 
+  const updateCitation = useCallback((citationId: string, updates: Partial<AcademicSource>) => {
+    setCitationsById((current) => {
+      const entry = current[citationId];
+
+      if (!entry) {
+        return current;
+      }
+
+      return {
+        ...current,
+        [citationId]: {
+          ...entry,
+          source: { ...entry.source, ...updates },
+        },
+      };
+    });
+  }, []);
+
   const replaceCitations = useCallback((sources: AcademicSource[]) => {
     const nextById: Record<string, CitationEntry> = {};
     const nextOrder: string[] = [];
@@ -144,6 +163,7 @@ export function DocumentProvider({ children }: PropsWithChildren) {
       upsertCitation,
       getCitationNumber,
       removeCitation,
+      updateCitation,
       replaceCitations,
       clearCitations,
       clearVersion,
@@ -161,6 +181,7 @@ export function DocumentProvider({ children }: PropsWithChildren) {
       getCitationNumber,
       openDocument,
       removeCitation,
+      updateCitation,
       replaceCitations,
       style,
       upsertCitation,
