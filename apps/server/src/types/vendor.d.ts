@@ -1,13 +1,14 @@
 declare module 'pdf-parse' {
   type PdfParseResult = {
     text: string;
-    numpages: number;
-    info?: Record<string, unknown>;
-    metadata?: unknown;
-    version?: string;
   };
 
-  export default function pdfParse(dataBuffer: Buffer): Promise<PdfParseResult>;
+  type PdfParseOptions = { max?: number };
+
+  export default function pdfParse(
+    dataBuffer: Buffer,
+    options?: PdfParseOptions,
+  ): Promise<PdfParseResult>;
 }
 
 declare module 'word-extractor' {

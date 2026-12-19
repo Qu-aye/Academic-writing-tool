@@ -4,75 +4,24 @@ import type {
   CitationResponse,
   CitationStyle,
 } from '../types.js';
+import {
+  buildHarvardReference,
+  escapeHtml,
+  initialsFor,
+  normalizeText,
+  sanitizeAuthors,
+} from '../shared/citationCore.js';
 
 type FormattedAuthor = { given: string; family: string; literal?: string };
 
 const SUPPORTED_STYLES: CitationStyle[] = ['harvard-ctr', 'apa', 'mla', 'vancouver'];
 
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;');
-}
-
-/** Collapses whitespace, strips wrapping quotes and a trailing full stop. */
-function normalizeText(value: string | undefined, fallback: string): string {
-  if (!value) {
-    return fallback;
-  }
-
-  const normalized = value
-    .replace(/\s+/g, ' ')
-    .replace(/^[\s"'“”‘’]+/, '')
-    .replace(/[\s"'“”‘’]+$/, '')
-    .replace(/\.+$/, '')
-    .trim();
-
-  return normalized || fallback;
-}
-
-function initials(given?: string): string {
-  if (!given?.trim()) {
-    return '';
-  }
-
-  return given
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean)
-    .map((part) => `${part.charAt(0).toUpperCase()}.`)
-    .join(' ');
-}
-
 function toAuthors(source: AcademicSource): FormattedAuthor[] {
-  return source.authors.map((author) => ({
+  return sanitizeAuthors(source.authors ?? []).map((author) => ({
     given: author.given ?? '',
     family: author.family ?? '',
     literal: author.literal,
   }));
-}
-
-function harvardAuthors(authors: FormattedAuthor[]): string {
-  if (authors.length === 0) {
-    return 'Unknown';
-  }
-
-  const formatted = authors.map(
-    (author) => author.literal ?? [author.family, initials(author.given)].filter(Boolean).join(', '),
-  );
-
-  if (formatted.length === 1) {
-    return formatted[0];
-  }
-
-  if (formatted.length <= 3) {
-    return `${formatted.slice(0, -1).join(', ')} and ${formatted[formatted.length - 1]}`;
-  }
-
-  return `${formatted[0]} et al.`;
 }
 
 function apaAuthors(authors: FormattedAuthor[]): string {
@@ -81,7 +30,7 @@ function apaAuthors(authors: FormattedAuthor[]): string {
   }
 
   const formatted = authors.map(
-    (author) => author.literal ?? [author.family, initials(author.given)].filter(Boolean).join(', '),
+    (author) => author.literal ?? [author.family, initialsFor(author.given)].filter(Boolean).join(', '),
   );
 
   if (formatted.length === 1) {
@@ -137,27 +86,6 @@ function vancouverAuthors(authors: FormattedAuthor[]): string {
   }
 
   return `${formatted.slice(0, 6).join(', ')}, et al`;
-}
-
-function buildHarvardCTR(source: AcademicSource): string {
-  const authors = escapeHtml(harvardAuthors(toAuthors(source)));
-  const year = source.year ? `(${source.year})` : '(no date)';
-  const title = escapeHtml(normalizeText(source.title, 'Untitled work'));
-  const container = source.containerTitle
-    ? escapeHtml(normalizeText(source.containerTitle, ''))
-    : '';
-
-  let entry = container
-    ? `${authors} ${year} ‘${title}’, <i>${container}</i>`
-    : `${authors} ${year} ‘${title}’`;
-
-  if (source.doi) {
-    entry += `, doi: ${escapeHtml(source.doi)}`;
-  } else if (source.url) {
-    entry += `. Available at: ${escapeHtml(source.url)}`;
-  }
-
-  return `${entry}.`;
 }
 
 function buildAPA(source: AcademicSource): string {
@@ -252,7 +180,7 @@ function formatCitation(source: AcademicSource, style: CitationStyle): string {
       return buildVancouver(source);
     case 'harvard-ctr':
     default:
-      return buildHarvardCTR(source);
+      return buildHarvardReference(source);
   }
 }
 

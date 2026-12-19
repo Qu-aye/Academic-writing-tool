@@ -1,5 +1,11 @@
 import Cite from 'citation-js';
 import type { AcademicSource, AuthorName, CitationStyle } from '../types';
+import {
+  buildHarvardReference,
+  escapeHtml,
+  normalizePages,
+  sanitizeAuthors,
+} from '../../../server/src/shared/citationCore';
 
 export type BibliographyItem = { source: AcademicSource };
 
@@ -25,50 +31,30 @@ function normalizeFamilyName(author?: AuthorName): string {
   return author.given?.trim() || 'Unknown';
 }
 
-function initialsFor(given?: string): string {
-  if (!given?.trim()) {
-    return '';
-  }
-
-  return given
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean)
-    .map((part) => `${part.charAt(0).toUpperCase()}.`)
-    .join(' ');
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;');
-}
-
 /* ------------------------------------------------------------------ */
 /* In-text citations                                                   */
 /* ------------------------------------------------------------------ */
 
 function harvardInTextAuthors(authors: AuthorName[]): string {
-  if (authors.length === 0) {
+  const valid = sanitizeAuthors(authors);
+
+  if (valid.length === 0) {
     return 'Unknown';
   }
 
-  if (authors.length === 1) {
-    return normalizeFamilyName(authors[0]);
+  if (valid.length === 1) {
+    return normalizeFamilyName(valid[0]);
   }
 
-  if (authors.length === 2) {
-    return `${normalizeFamilyName(authors[0])} and ${normalizeFamilyName(authors[1])}`;
+  if (valid.length === 2) {
+    return `${normalizeFamilyName(valid[0])} and ${normalizeFamilyName(valid[1])}`;
   }
 
-  if (authors.length === 3) {
-    return `${normalizeFamilyName(authors[0])}, ${normalizeFamilyName(authors[1])} and ${normalizeFamilyName(authors[2])}`;
+  if (valid.length === 3) {
+    return `${normalizeFamilyName(valid[0])}, ${normalizeFamilyName(valid[1])} and ${normalizeFamilyName(valid[2])}`;
   }
 
-  return `${normalizeFamilyName(authors[0])} et al.`;
+  return `${normalizeFamilyName(valid[0])} et al.`;
 }
 
 function apaInTextAuthors(authors: AuthorName[]): string {
@@ -133,6 +119,27 @@ export function formatInlineCitation(
   return `(${apaInTextAuthors(source.authors)}${yearSuffix}${locatorSuffix})`;
 }
 
+/** Fields a user should review before a journal reference is complete. */
+export function missingMetadataFields(
+  source: AcademicSource,
+): Array<'volume' | 'issue' | 'pages'> {
+  const missing: Array<'volume' | 'issue' | 'pages'> = [];
+
+  if (!source.volume?.trim()) {
+    missing.push('volume');
+  }
+
+  if (!source.issue?.trim()) {
+    missing.push('issue');
+  }
+
+  if (!normalizePages(source.pages) && !source.articleNumber?.trim()) {
+    missing.push('pages');
+  }
+
+  return missing;
+}
+
 /* ------------------------------------------------------------------ */
 /* Bibliographies                                                      */
 /* ------------------------------------------------------------------ */
@@ -168,49 +175,8 @@ function formatWithCitationJs(sources: AcademicSource[], template: string): stri
   });
 }
 
-function harvardBibliographyAuthors(authors: AuthorName[]): string {
-  if (authors.length === 0) {
-    return 'Unknown';
-  }
-
-  const formatted = authors.map((author) => {
-    const family = normalizeFamilyName(author);
-    const initials = initialsFor(author.given);
-    return initials ? `${family}, ${initials}` : family;
-  });
-
-  if (formatted.length === 1) {
-    return formatted[0];
-  }
-
-  if (formatted.length <= 3) {
-    return `${formatted.slice(0, -1).join(', ')} and ${formatted[formatted.length - 1]}`;
-  }
-
-  return `${formatted[0]} et al.`;
-}
-
 function stripTrailingPeriod(value: string): string {
   return value.trim().replace(/\.+$/, '');
-}
-
-function buildHarvardEntry(source: AcademicSource): string {
-  const authors = harvardBibliographyAuthors(source.authors);
-  const year = source.year ? `(${source.year})` : '(no date)';
-  const title = escapeHtml(stripTrailingPeriod(source.title));
-  const container = source.containerTitle?.trim();
-
-  let entry = container
-    ? `${escapeHtml(authors)} ${year} ‘${title}’, <i>${escapeHtml(container)}</i>`
-    : `${escapeHtml(authors)} ${year} ‘${title}’`;
-
-  if (source.doi) {
-    entry += `, doi: ${escapeHtml(source.doi)}.`;
-  } else if (source.url) {
-    entry += `. Available at: ${escapeHtml(source.url)}`;
-  }
-
-  return `${entry}.`.replace(/\.\.$/, '.');
 }
 
 function mlaBibliographyAuthors(authors: AuthorName[]): string {
@@ -255,7 +221,7 @@ function buildMlaEntry(source: AcademicSource): string {
     entry += `. ${escapeHtml(source.url)}`;
   }
 
-  return `${entry}.`.replace(/\.\.$/, '.').replace(/\.$/, '.');
+  return `${entry}.`.replace(/\.\.$/, '.');
 }
 
 function compareAlphabetically(left: AcademicSource, right: AcademicSource): number {
@@ -288,7 +254,7 @@ export function formatBibliography(entries: BibliographyItem[], style: CitationS
     }
   }
 
-  const buildEntry = style === 'mla' ? buildMlaEntry : buildHarvardEntry;
+  const buildEntry = style === 'mla' ? buildMlaEntry : buildHarvardReference;
 
   const ordered = style === 'vancouver' ? sources : [...sources].sort(compareAlphabetically);
 

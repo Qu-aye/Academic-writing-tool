@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { formatBibliography, formatInlineCitation } from './citationFormatting';
+import {
+  formatBibliography,
+  formatInlineCitation,
+  missingMetadataFields,
+} from './citationFormatting';
+import { normalizeDoi } from '../../../server/src/shared/citationCore';
 import type { AcademicSource } from '../types';
 
 const single: AcademicSource = {
@@ -111,5 +116,138 @@ describe('formatBibliography', () => {
 
   it('reports an empty bibliography without throwing', () => {
     expect(formatBibliography([], 'apa')).toContain('bibliography-empty');
+  });
+});
+
+const regressionAuthors = [
+  { given: 'R. S.', family: 'Manhas' },
+  { given: 'G. S.', family: 'Manhas' },
+  { given: 'A.', family: 'Manhas' },
+  { given: 'J. R.', family: 'Thappa' },
+  { given: 'R.', family: 'Akhter' },
+  { given: 'R.', family: 'Sharma' },
+];
+
+const regressionSource: AcademicSource = {
+  id: '10.18535/jmscr/v7i6.85',
+  provider: 'crossref',
+  title:
+    'Psychiatric Morbidity among Geriatric Patients Attending Psychiatric OPD of Tertiary Care Hospital',
+  authors: regressionAuthors,
+  year: 2019,
+  containerTitle: 'Journal of Medical Science And clinical Research',
+  volume: '7',
+  issue: '6',
+  pages: '491-497',
+  doi: '10.18535/jmscr/v7i6.85',
+};
+
+describe('Harvard Cite Them Right 12th edition', () => {
+  it('formats the psychiatric morbidity regression case completely', () => {
+    const html = formatBibliography([{ source: regressionSource }], 'harvard-ctr');
+
+    expect(html).toContain(
+      'Manhas, R.S., Manhas, G.S., Manhas, A., Thappa, J.R., Akhter, R. and Sharma, R. (2019) ‘Psychiatric morbidity among geriatric patients attending psychiatric OPD of tertiary care hospital’, <i>Journal of Medical Science and Clinical Research</i>, 7(6), pp. 491–497. Available at: https://doi.org/10.18535/jmscr/v7i6.85.',
+    );
+    expect(html).not.toContain('et al.');
+    expect(html).not.toContain('doi: 10.18535');
+  });
+
+  it('uses et al. only in the in-text citation for four or more authors', () => {
+    expect(formatInlineCitation(regressionSource, 'harvard-ctr')).toBe('(Manhas et al., 2019)');
+  });
+
+  it('drops country and affiliation noise from the author list', () => {
+    const polluted: AcademicSource = {
+      ...regressionSource,
+      authors: [{ literal: 'India' }, { literal: 'Department of Psychiatry, Hospital' }, ...regressionAuthors],
+    };
+    const html = formatBibliography([{ source: polluted }], 'harvard-ctr');
+
+    expect(html).toContain('Manhas, R.S., Manhas, G.S.');
+    expect(html).not.toContain('India');
+    expect(html).not.toContain('Department');
+    expect(formatInlineCitation(polluted, 'harvard-ctr')).toBe('(Manhas et al., 2019)');
+  });
+
+  it('handles one, two and three authors without et al. or Oxford commas', () => {
+    const one = formatBibliography([{ source: single }], 'harvard-ctr');
+    const two = formatBibliography([{ source: pair }], 'harvard-ctr');
+    const three = formatBibliography([{ source: trio }], 'harvard-ctr');
+
+    expect(one).toContain('Lovelace, A. (1843)');
+    expect(two).toContain('Lovelace, A. and Turing, A. (1950)');
+    expect(three).toContain('Lovelace, A., Turing, A. and Hopper, G. (1960)');
+    expect(three).not.toContain('et al.');
+    expect(formatInlineCitation(pair, 'harvard-ctr')).toBe('(Lovelace and Turing, 1950)');
+    expect(formatInlineCitation(trio, 'harvard-ctr')).toBe(
+      '(Lovelace, Turing and Hopper, 1960)',
+    );
+  });
+
+  it('omits issue parentheses when the issue is missing', () => {
+    const html = formatBibliography(
+      [{ source: { ...regressionSource, issue: undefined, pages: '33-40' } }],
+      'harvard-ctr',
+    );
+
+    expect(html).toContain('<i>Journal of Medical Science and Clinical Research</i>, 7, pp. 33–40.');
+  });
+
+  it('falls back to the article number when pages are missing', () => {
+    const html = formatBibliography(
+      [{ source: { ...regressionSource, pages: undefined, articleNumber: 'e12345' } }],
+      'harvard-ctr',
+    );
+
+    expect(html).toContain(', 7(6), e12345. Available at: https://doi.org/10.18535/jmscr/v7i6.85.');
+  });
+
+  it('normalizes doi prefixes and resolver URLs', () => {
+    expect(normalizeDoi('doi: 10.18535/jmscr/v7i6.85')).toBe('10.18535/jmscr/v7i6.85');
+    expect(normalizeDoi('https://dx.doi.org/10.18535/jmscr/v7i6.85')).toBe(
+      '10.18535/jmscr/v7i6.85',
+    );
+    const html = formatBibliography(
+      [{ source: { ...regressionSource, doi: 'DOI: 10.18535/jmscr/v7i6.85' } }],
+      'harvard-ctr',
+    );
+    expect(html).toContain('. Available at: https://doi.org/10.18535/jmscr/v7i6.85.');
+    expect(html).not.toContain('doi: DOI');
+  });
+
+  it('falls back to URL with an access date when DOI is missing', () => {
+    const html = formatBibliography(
+      [
+        {
+          source: {
+            ...trio,
+            url: 'https://example.org/paper',
+            accessDate: '18 December 2026',
+          },
+        },
+      ],
+      'harvard-ctr',
+    );
+
+    expect(html).toContain(
+      '. Available at: https://example.org/paper (Accessed: 18 December 2026).',
+    );
+
+    const withoutDate = formatBibliography(
+      [{ source: { ...trio, url: 'https://example.org/paper' } }],
+      'harvard-ctr',
+    );
+    expect(withoutDate).toMatch(/\(Accessed: \d{1,2} [A-Z][a-z]+ \d{4}\)\./);
+  });
+
+  it('reports which journal metadata fields are missing', () => {
+    expect(missingMetadataFields(regressionSource)).toEqual([]);
+    expect(
+      missingMetadataFields({ ...regressionSource, volume: undefined, issue: '', pages: undefined }),
+    ).toEqual(['volume', 'issue', 'pages']);
+    expect(
+      missingMetadataFields({ ...regressionSource, pages: undefined, articleNumber: 'e12345' }),
+    ).toEqual([]);
   });
 });
