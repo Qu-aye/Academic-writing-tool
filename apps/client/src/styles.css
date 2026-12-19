@@ -1295,6 +1295,22 @@ button {
   color: #f08a75;
 }
 
+.auth-error-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 16px 20px 0;
+  padding: 12px 14px;
+  border: 1px solid #c0533f;
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
 .workspaces-section {
   margin: 26px 0;
   padding-top: 20px;

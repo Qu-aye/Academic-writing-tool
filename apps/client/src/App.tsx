@@ -531,6 +531,7 @@ function DashboardShell({
 
 function RoutedApp() {
   const { route, navigate } = useRoute();
+  const { authError, dismissAuthError } = useAuth();
   const isDashboard = route === '/dashboard' || route === '/dashboard/editor' || route === '/subscription';
   const page = useMemo(() => {
     switch (route) {
@@ -564,7 +565,19 @@ function RoutedApp() {
     }
   }, [navigate, route]);
 
-  return <div className={isDashboard ? 'app app--dashboard' : 'app'}>{page}</div>;
+  return (
+    <div className={isDashboard ? 'app app--dashboard' : 'app'}>
+      {authError && (
+        <div className="auth-error-bar" role="alert">
+          <span>{authError}</span>
+          <button type="button" className="ghost-button" onClick={dismissAuthError}>
+            Dismiss
+          </button>
+        </div>
+      )}
+      {page}
+    </div>
+  );
 }
 
 function SubscriptionPage() {

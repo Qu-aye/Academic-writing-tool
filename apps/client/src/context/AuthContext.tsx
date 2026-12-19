@@ -16,11 +16,36 @@ type AuthContextValue = {
   user: User | null;
   profile: UserProfile | null;
   loading: boolean;
+  authError: string | null;
+  dismissAuthError: () => void;
   getIdToken: () => Promise<string | null>;
   refreshProfile: () => Promise<void>;
   signInWithGoogle: () => Promise<void>;
   signOutUser: () => Promise<void>;
 };
+
+/**
+ * Firebase shows most sign-in failures only in the console, which reads as a
+ * popup that opens and disappears. Turn the codes we expect into something the
+ * banner can explain, including the domain to authorize.
+ */
+function describeSignInError(error: unknown) {
+  const code = String((error as { code?: unknown } | null)?.code ?? '');
+
+  switch (code) {
+    case 'auth/unauthorized-domain':
+      return `Sign-in is blocked because ${window.location.hostname} is not an authorized domain for the Firebase project. Add it under Authentication → Settings → Authorized domains, or open the app on localhost.`;
+    case 'auth/popup-blocked':
+      return 'The browser blocked the sign-in window. Allow pop-ups for this site and try again.';
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'The sign-in window closed before sign-in finished.';
+    case 'auth/operation-not-allowed':
+      return 'Google sign-in is not enabled for this Firebase project.';
+    default:
+      return error instanceof Error ? error.message : 'Sign-in failed.';
+  }
+}
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
@@ -28,6 +53,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
+  const [authError, setAuthError] = useState<string | null>(null);
 
   useEffect(() => {
     return onAuthStateChanged(firebaseAuth, async (nextUser) => {
@@ -73,19 +99,32 @@ export function AuthProvider({ children }: PropsWithChildren) {
     [user],
   );
 
+  const dismissAuthError = useCallback(() => setAuthError(null), []);
+
+  const signInWithGoogle = useCallback(async () => {
+    setAuthError(null);
+
+    try {
+      await signInWithPopup(firebaseAuth, googleAuthProvider);
+    } catch (error) {
+      console.error('Google sign-in failed:', error);
+      setAuthError(describeSignInError(error));
+    }
+  }, []);
+
   const value = useMemo<AuthContextValue>(
     () => ({
       user,
       profile,
       loading,
+      authError,
+      dismissAuthError,
       getIdToken,
       refreshProfile,
-      signInWithGoogle: async () => {
-        await signInWithPopup(firebaseAuth, googleAuthProvider);
-      },
+      signInWithGoogle,
       signOutUser: () => signOut(firebaseAuth),
     }),
-    [user, profile, loading, refreshProfile, getIdToken],
+    [user, profile, loading, authError, dismissAuthError, refreshProfile, getIdToken, signInWithGoogle],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
