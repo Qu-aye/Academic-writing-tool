@@ -84,8 +84,11 @@ npm test
 ```
 
 Unit tests cover citation formatting (inline punctuation and bibliography output for
-Harvard, APA, MLA, and Vancouver), server-side reference generation, and the shared
-HTML sanitizer.
+Harvard, APA, MLA, and Vancouver), server-side reference generation, the shared
+HTML sanitizer, CORS, environment validation, and Paystack webhook handling.
+
+GitHub Actions runs the server and client typechecks, the tests, the build, and
+`npm audit --omit=dev` on every push and pull request.
 
 ## Supported document uploads
 

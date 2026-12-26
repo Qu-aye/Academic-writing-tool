@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { generateCitation } from '../services/citationGeneration';
@@ -19,6 +20,11 @@ import { assertFileSignature } from '../services/documentParsing';
 import { parsePagination } from '../routes/documents';
 import { validateEnv } from '../config/env';
 import { buildCorsOptions } from '../app';
+import {
+  buildCheckoutCallbackUrl,
+  describePaystackEventUpdate,
+  verifySignature,
+} from '../routes/paystackWebhooks';
 import {
   academicSourceSchema,
   citationsSchema,
@@ -1063,5 +1069,145 @@ describe('CORS configuration', () => {
         options.origin(undefined, (error, allow) => resolve(!error && allow === true));
       }),
     ).toBe(true);
+  });
+});
+
+describe('Paystack checkout callback', () => {
+  it('returns to the subscription page on the first https origin', () => {
+    expect(buildCheckoutCallbackUrl({ CLIENT_ORIGIN: 'https://app.example.com/' })).toBe(
+      'https://app.example.com/subscription',
+    );
+    expect(
+      buildCheckoutCallbackUrl({
+        CLIENT_ORIGIN: 'https://app.example.com, https://other.example.com',
+      }),
+    ).toBe('https://app.example.com/subscription');
+  });
+
+  it('skips local or missing origins that Paystack cannot call back', () => {
+    expect(buildCheckoutCallbackUrl({ CLIENT_ORIGIN: 'http://localhost:5173' })).toBeUndefined();
+    expect(buildCheckoutCallbackUrl({ CLIENT_ORIGIN: 'http://app.example.com' })).toBeUndefined();
+    expect(buildCheckoutCallbackUrl({ CLIENT_ORIGIN: '' })).toBeUndefined();
+    expect(buildCheckoutCallbackUrl({})).toBeUndefined();
+  });
+});
+
+describe('Paystack webhook signature', () => {
+  const secret = 'sk_test_secret_123';
+  const body = Buffer.from(JSON.stringify({ event: 'charge.success', data: {} }));
+  const sign = (raw: Buffer, key: string) =>
+    crypto.createHmac('sha512', key).update(raw).digest('hex');
+
+  it('accepts the signature Paystack computes over the raw body', () => {
+    expect(verifySignature(body, sign(body, secret), secret)).toBe(true);
+  });
+
+  it('rejects a missing, malformed or wrong signature', () => {
+    expect(verifySignature(body, undefined, secret)).toBe(false);
+    expect(verifySignature(body, 'not-hex', secret)).toBe(false);
+    expect(verifySignature(body, sign(body, secret).slice(0, 20), secret)).toBe(false);
+    expect(verifySignature(body, sign(body, 'other-secret'), secret)).toBe(false);
+  });
+
+  it('rejects a body changed after it was signed', () => {
+    const signature = sign(body, secret);
+    const tampered = Buffer.from(JSON.stringify({ event: 'charge.success', data: { id: 2 } }));
+
+    expect(verifySignature(tampered, signature, secret)).toBe(false);
+  });
+});
+
+describe('Paystack webhook plan updates', () => {
+  it('activates the paid tier for a new charge and can create the user', () => {
+    const update = describePaystackEventUpdate({
+      event: 'charge.success',
+      data: {
+        customer: { customer_code: 'CUS_1' },
+        subscription_code: 'SUB_1',
+        metadata: { firebaseUid: 'uid-1', tier: 'team' },
+      },
+    });
+
+    expect(update).toEqual({
+      filter: { firebaseUid: 'uid-1' },
+      update: {
+        $set: {
+          firebaseUid: 'uid-1',
+          paystackCustomerId: 'CUS_1',
+          paystackSubscriptionId: 'SUB_1',
+          subscriptionTier: 'team',
+          subscriptionStatus: 'active',
+        },
+      },
+      upsert: true,
+    });
+  });
+
+  it('falls back to the customer code and Premium when metadata is missing', () => {
+    const update = describePaystackEventUpdate({
+      event: 'charge.success',
+      data: { customer: { customer_code: 'CUS_2' }, plan: { plan_code: 'PLAN_1' } },
+    });
+
+    expect(update?.filter).toEqual({ paystackCustomerId: 'CUS_2' });
+    expect(update?.upsert).toBe(false);
+    expect(update?.update).toEqual({
+      $set: {
+        paystackCustomerId: 'CUS_2',
+        paystackSubscriptionId: 'PLAN_1',
+        subscriptionTier: 'premium',
+        subscriptionStatus: 'active',
+      },
+    });
+  });
+
+  it('marks a subscription active on create', () => {
+    const update = describePaystackEventUpdate({
+      event: 'subscription.create',
+      data: {
+        customer: { customer_code: 'CUS_1' },
+        subscription_code: 'SUB_1',
+        metadata: { firebaseUid: 'uid-1' },
+      },
+    });
+
+    expect(update).toEqual({
+      filter: { firebaseUid: 'uid-1' },
+      update: {
+        $set: {
+          paystackCustomerId: 'CUS_1',
+          paystackSubscriptionId: 'SUB_1',
+          subscriptionStatus: 'active',
+        },
+      },
+    });
+  });
+
+  it('cancels a plan when renewal stops', () => {
+    const update = describePaystackEventUpdate({
+      event: 'subscription.not_renew',
+      data: { subscription_code: 'SUB_1' },
+    });
+
+    expect(update).toEqual({
+      filter: { paystackSubscriptionId: 'SUB_1' },
+      update: { $set: { subscriptionStatus: 'canceled' } },
+    });
+  });
+
+  it('moves a disabled subscription back to free', () => {
+    const update = describePaystackEventUpdate({
+      event: 'subscription.disable',
+      data: { subscription_code: 'SUB_1' },
+    });
+
+    expect(update).toEqual({
+      filter: { paystackSubscriptionId: 'SUB_1' },
+      update: { $set: { subscriptionTier: 'free', subscriptionStatus: 'canceled' } },
+    });
+  });
+
+  it('ignores events that do not change a plan', () => {
+    expect(describePaystackEventUpdate({ event: 'transfer.success', data: {} })).toBeNull();
   });
 });

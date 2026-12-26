@@ -583,6 +583,7 @@ function RoutedApp() {
 function SubscriptionPage() {
   const { user, profile, loading, signInWithGoogle, getIdToken, refreshProfile } = useAuth();
   const [starting, setStarting] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -590,6 +591,16 @@ function SubscriptionPage() {
       void refreshProfile();
     }
   }, [refreshProfile, user]);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+
+    try {
+      await refreshProfile();
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const handleCheckout = async (tier: 'premium' | 'team') => {
     setStarting(true);
@@ -652,6 +663,15 @@ function SubscriptionPage() {
           Current plan: <strong>{profile.subscriptionTier}</strong> ({profile.subscriptionStatus})
         </p>
       )}
+      <button
+        className="ghost-button"
+        type="button"
+        onClick={() => void handleRefresh()}
+        disabled={refreshing}
+      >
+        {refreshing ? 'Checking...' : 'Check plan again'}
+      </button>
+      <p>After payment, Paystack returns you here. A new plan can take a moment to show.</p>
       <div className="subscription-options">
         <button
           className="primary-link primary-link--button"

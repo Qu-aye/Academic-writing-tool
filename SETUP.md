@@ -115,6 +115,10 @@ If you don't set these up, the contact form will fail silently (or return an err
 
    **Note**: Vite client environment variables must start with `VITE_` to be exposed to the client. The client build reads the root `.env` files for both `npm run dev` and `npm run build`, so the `VITE_*` values only need to live in the root `.env`.
 
+   The server reads `apps/server/.env` first, then the root `.env`. It does not read `.env.local`. Values already set in the host environment win.
+
+   In production, `CLIENT_ORIGIN` is required. If it is empty, the server stops at startup. `CLIENT_ORIGIN` can list several origins separated by commas. The server allows no browser origin other than the listed ones.
+
 3. (Optional) Override individual client values from `apps/client`:
    ```bash
    # From project root:
@@ -158,7 +162,8 @@ This runs:
 2. Click "Upgrade to Premium"
 3. You'll be redirected to Paystack (use test mode with test card numbers)
 4. After payment, Paystack sends a webhook to update your subscription
-5. Your subscription status should update in the app
+5. Paystack returns you to `/subscription` (when `CLIENT_ORIGIN` is an https URL). Click **Check plan again** to reload your plan
+6. Your subscription status should update in the app
 
 **Note**: Webhooks require your server to be publicly accessible. Use ngrok for local testing:
 ```bash
@@ -211,7 +216,7 @@ For production deployment (e.g., on Render.com):
 2. Build command: `npm run build`
 3. Start command: `node dist/server/index.js` (or use the build script output)
 4. Ensure MongoDB, Firebase, and Paystack are configured for production URLs
-5. Set CLIENT_ORIGIN to your production frontend URL
+5. Set CLIENT_ORIGIN to your production frontend URL. Paystack payment returns go to `<CLIENT_ORIGIN>/subscription`
 6. Update Paystack webhook URL to your production server endpoint
 
 See `render.yaml` for service configuration.

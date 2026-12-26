@@ -8,6 +8,25 @@ import { PaystackEventModel } from '../models/PaystackEvent.js';
 export const paystackCheckoutRouter = Router();
 export const paystackWebhookRouter = Router();
 
+/**
+ * Where Paystack sends the user after payment. Paystack needs a public HTTPS
+ * URL, so local origins (for example http://localhost:5173) get no callback.
+ */
+export function buildCheckoutCallbackUrl(
+  env: Record<string, string | undefined> = process.env,
+): string | undefined {
+  const firstOrigin = (env.CLIENT_ORIGIN ?? '')
+    .split(',')
+    .map((origin) => origin.trim())
+    .find(Boolean);
+
+  if (!firstOrigin || !/^https:\/\//i.test(firstOrigin)) {
+    return undefined;
+  }
+
+  return `${firstOrigin.replace(/\/+$/, '')}/subscription`;
+}
+
 const checkoutSchema = z.object({
   tier: z.enum(['premium', 'team']),
 });
@@ -38,6 +57,7 @@ paystackCheckoutRouter.post('/', async (request, response) => {
   }
 
   const amount = parsed.data.tier === 'premium' ? PREMIUM_AMOUNT_KOBO : TEAM_AMOUNT_KOBO;
+  const callbackUrl = buildCheckoutCallbackUrl();
 
   try {
     const paystackResponse = await fetch('https://api.paystack.co/transaction/initialize', {
@@ -49,6 +69,7 @@ paystackCheckoutRouter.post('/', async (request, response) => {
       body: JSON.stringify({
         email: auth.email,
         amount,
+        ...(callbackUrl ? { callback_url: callbackUrl } : {}),
         metadata: {
           firebaseUid: auth.uid,
           tier: parsed.data.tier,
@@ -97,7 +118,7 @@ const paystackEventSchema = z
   })
   .passthrough();
 
-function verifySignature(rawBody: Buffer, signature: string | undefined, secret: string) {
+export function verifySignature(rawBody: Buffer, signature: string | undefined, secret: string) {
   if (!signature) {
     return false;
   }
@@ -119,7 +140,7 @@ function verifySignature(rawBody: Buffer, signature: string | undefined, secret:
   return crypto.timingSafeEqual(expected, provided);
 }
 
-function readMetadata(metadata: unknown): { firebaseUid?: string; tier?: SubscriptionTier } {
+export function readMetadata(metadata: unknown): { firebaseUid?: string; tier?: SubscriptionTier } {
   if (!metadata || typeof metadata !== 'object') {
     return {};
   }
@@ -136,6 +157,72 @@ function readMetadata(metadata: unknown): { firebaseUid?: string; tier?: Subscri
   }
 
   return result;
+}
+
+type PaystackEvent = z.infer<typeof paystackEventSchema>;
+
+export type PaystackUserUpdate = {
+  filter: Record<string, unknown>;
+  update: Record<string, unknown>;
+  upsert?: boolean;
+};
+
+/**
+ * Turns a verified Paystack event into the user query and update it causes.
+ * Returns null for events that do not change a plan.
+ */
+export function describePaystackEventUpdate(event: PaystackEvent): PaystackUserUpdate | null {
+  const metadata = readMetadata(event.data?.metadata);
+  const customerCode = event.data?.customer?.customer_code;
+  const subscriptionCode = event.data?.subscription_code;
+
+  switch (event.event) {
+    case 'charge.success':
+      return {
+        filter: metadata.firebaseUid
+          ? { firebaseUid: metadata.firebaseUid }
+          : { paystackCustomerId: customerCode },
+        update: {
+          $set: {
+            ...(metadata.firebaseUid ? { firebaseUid: metadata.firebaseUid } : {}),
+            paystackCustomerId: customerCode,
+            paystackSubscriptionId: subscriptionCode ?? event.data?.plan?.plan_code,
+            subscriptionTier: metadata.tier ?? 'premium',
+            subscriptionStatus: 'active',
+          },
+        },
+        upsert: Boolean(metadata.firebaseUid),
+      };
+
+    case 'subscription.create':
+      return {
+        filter: metadata.firebaseUid
+          ? { firebaseUid: metadata.firebaseUid }
+          : { paystackCustomerId: customerCode },
+        update: {
+          $set: {
+            paystackCustomerId: customerCode,
+            paystackSubscriptionId: subscriptionCode,
+            subscriptionStatus: 'active',
+          },
+        },
+      };
+
+    case 'subscription.not_renew':
+      return {
+        filter: { paystackSubscriptionId: subscriptionCode },
+        update: { $set: { subscriptionStatus: 'canceled' } },
+      };
+
+    case 'subscription.disable':
+      return {
+        filter: { paystackSubscriptionId: subscriptionCode },
+        update: { $set: { subscriptionTier: 'free', subscriptionStatus: 'canceled' } },
+      };
+
+    default:
+      return null;
+  }
 }
 
 function isDuplicateKeyError(error: unknown) {
@@ -208,65 +295,13 @@ paystackWebhookRouter.post('/', async (request, response) => {
     return;
   }
 
-  const metadata = readMetadata(event.data?.metadata);
-  const customerCode = event.data?.customer?.customer_code;
-  const subscriptionCode = event.data?.subscription_code;
+  const planUpdate = describePaystackEventUpdate(event);
 
   try {
-    switch (event.event) {
-      case 'charge.success': {
-        await UserModel.findOneAndUpdate(
-          metadata.firebaseUid
-            ? { firebaseUid: metadata.firebaseUid }
-            : { paystackCustomerId: customerCode },
-          {
-            $set: {
-              ...(metadata.firebaseUid ? { firebaseUid: metadata.firebaseUid } : {}),
-              paystackCustomerId: customerCode,
-              paystackSubscriptionId: subscriptionCode ?? event.data?.plan?.plan_code,
-              subscriptionTier: metadata.tier ?? 'premium',
-              subscriptionStatus: 'active',
-            },
-          },
-          { upsert: Boolean(metadata.firebaseUid) },
-        );
-        break;
-      }
-
-      case 'subscription.create': {
-        await UserModel.updateOne(
-          metadata.firebaseUid
-            ? { firebaseUid: metadata.firebaseUid }
-            : { paystackCustomerId: customerCode },
-          {
-            $set: {
-              paystackCustomerId: customerCode,
-              paystackSubscriptionId: subscriptionCode,
-              subscriptionStatus: 'active',
-            },
-          },
-        );
-        break;
-      }
-
-      case 'subscription.not_renew': {
-        await UserModel.updateOne(
-          { paystackSubscriptionId: subscriptionCode },
-          { $set: { subscriptionStatus: 'canceled' } },
-        );
-        break;
-      }
-
-      case 'subscription.disable': {
-        await UserModel.updateOne(
-          { paystackSubscriptionId: subscriptionCode },
-          { $set: { subscriptionTier: 'free', subscriptionStatus: 'canceled' } },
-        );
-        break;
-      }
-
-      default:
-        break;
+    if (planUpdate) {
+      await UserModel.findOneAndUpdate(planUpdate.filter, planUpdate.update, {
+        upsert: Boolean(planUpdate.upsert),
+      });
     }
   } catch (error) {
     console.error('Unable to apply Paystack event', error);
