@@ -3,6 +3,7 @@ import express from 'express';
 import helmet from 'helmet';
 import type { NextFunction, Request, Response } from 'express';
 import { requireAuth } from './middleware/auth.js';
+import { getApiLimiter, getWriteLimiter } from './middleware/rateLimits.js';
 import { contactRouter } from './routes/contact.js';
 import { documentsRouter } from './routes/documents.js';
 import { searchRouter } from './routes/search.js';
@@ -16,21 +17,30 @@ function normalizeOrigin(origin: string) {
   return origin.replace(/\/$/, '');
 }
 
-function buildCorsOptions() {
-  const configuredClientOrigins = (process.env.CLIENT_ORIGIN ?? '')
+export function buildCorsOptions(env: Record<string, string | undefined> = process.env) {
+  const configuredClientOrigins = (env.CLIENT_ORIGIN ?? '')
     .split(',')
     .map((origin) => origin.trim())
     .filter(Boolean)
     .map(normalizeOrigin);
 
-  const allowAllOrigins = configuredClientOrigins.length === 0;
+  // Outside production, an empty list keeps local development simple. In
+  // production, an empty list must never mean "any site".
+  const allowAllOrigins = configuredClientOrigins.length === 0 && env.NODE_ENV !== 'production';
 
   return {
     origin: (
       origin: string | undefined,
       callback: (error: Error | null, allow?: boolean) => void,
     ) => {
-      if (!origin || allowAllOrigins) {
+      if (!origin) {
+        // No Origin header: not a browser cross-site call. Authorization uses a
+        // bearer token, not cookies, so this is safe.
+        callback(null, true);
+        return;
+      }
+
+      if (allowAllOrigins) {
         callback(null, true);
         return;
       }
@@ -42,19 +52,19 @@ function buildCorsOptions() {
 
       callback(new Error('CORS origin not allowed'));
     },
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
+    allowedHeaders: ['Authorization', 'Content-Type'],
+    maxAge: 600,
   };
 }
 
 export function createApp() {
   const app = express();
 
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
 
-  app.use(
-    helmet({
-      crossOriginResourcePolicy: { policy: 'cross-origin' },
-    }),
-  );
+  app.use(helmet());
 
   app.use(cors(buildCorsOptions()));
 
@@ -66,8 +76,10 @@ export function createApp() {
   // app.use('/api/webhooks/paystack', ...) would consume the body as a Buffer.
   app.use(
     '/api/webhooks/paystack/checkout',
+    getApiLimiter(),
     express.json({ limit: '5mb' }),
     requireAuth,
+    getWriteLimiter(),
     paystackCheckoutRouter,
   );
 
@@ -82,6 +94,17 @@ export function createApp() {
     }),
     paystackWebhookRouter,
   );
+
+  // Limit API traffic before JSON parsing so large bodies from a single client
+  // are rejected early.
+  app.use('/api', (request, response, next) => {
+    if (request.path === '/health') {
+      next();
+      return;
+    }
+
+    getApiLimiter()(request, response, next);
+  });
 
   app.use(express.json({ limit: '5mb' }));
 

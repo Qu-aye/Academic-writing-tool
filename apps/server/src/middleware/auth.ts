@@ -23,6 +23,12 @@ export async function requireAuth(request: Request, response: Response, next: Ne
 
   try {
     const decodedToken = await getFirebaseAuth().verifyIdToken(token);
+
+    if (decodedToken.email_verified === false) {
+      response.status(401).json({ error: 'Please verify your email address first.' });
+      return;
+    }
+
     const auth: AuthenticatedUser = {
       uid: decodedToken.uid,
       email: decodedToken.email,
@@ -37,7 +43,10 @@ export async function requireAuth(request: Request, response: Response, next: Ne
 
     next();
   } catch (error) {
-    console.error('Firebase token verification failed', error);
+    console.error(
+      'Firebase token verification failed',
+      error instanceof Error ? error.message : 'unknown error',
+    );
     response.status(401).json({ error: 'Invalid or expired Firebase token.' });
   }
 }

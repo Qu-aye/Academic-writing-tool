@@ -6,12 +6,14 @@ import { asyncHandler } from '../middleware/asyncHandler.js';
 import { DocumentModel } from '../models/Document.js';
 import { WorkspaceModel, type WorkspaceRole } from '../models/Workspace.js';
 import { sanitizeHtml } from '../services/htmlSanitizer.js';
+import { getUploadLimiter, getWriteLimiter } from '../middleware/rateLimits.js';
 import { parseUploadedDocument } from '../services/documentParsing.js';
 import { citationsSchema, describeCitationIssue } from '../schemas/citations.js';
 
 const MAX_BODY_HTML_LENGTH = 2_000_000;
 const DEFAULT_PAGE_SIZE = 50;
 const MAX_PAGE_SIZE = 100;
+const MAX_PAGE_NUMBER = 100_000;
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -58,14 +60,23 @@ async function getAccessibleWorkspaceIds(userId: string) {
   return workspaces.map((workspace) => workspace.workspaceId);
 }
 
-function parsePagination(pageValue: unknown, limitValue: unknown) {
-  const page = Math.max(1, Number(pageValue) || 1);
-  const limit = Math.min(MAX_PAGE_SIZE, Math.max(1, Number(limitValue) || DEFAULT_PAGE_SIZE));
+export function parsePagination(pageValue: unknown, limitValue: unknown) {
+  const rawPage = Math.trunc(Number(pageValue));
+  const rawLimit = Math.trunc(Number(limitValue));
+  const page = Math.min(
+    MAX_PAGE_NUMBER,
+    Math.max(1, Number.isFinite(rawPage) ? rawPage : 1),
+  );
+  const limit = Math.min(
+    MAX_PAGE_SIZE,
+    Math.max(1, Number.isFinite(rawLimit) ? rawLimit : DEFAULT_PAGE_SIZE),
+  );
   return { page, limit };
 }
 
 documentsRouter.post(
   '/parse',
+  getUploadLimiter(),
   upload.single('document'),
   asyncHandler(async (request, response) => {
     const file = request.file;
@@ -98,6 +109,7 @@ documentsRouter.post(
 
 documentsRouter.post(
   '/',
+  getWriteLimiter(),
   asyncHandler(async (request, response) => {
     const auth = getAuth(request);
     const parsed = documentStateSchema.safeParse(request.body);
@@ -196,6 +208,7 @@ documentsRouter.get(
 
 documentsRouter.patch(
   '/:documentId',
+  getWriteLimiter(),
   asyncHandler(async (request, response) => {
     const auth = getAuth(request);
     const parsedId = objectIdSchema.safeParse(request.params.documentId);
@@ -298,6 +311,7 @@ documentsRouter.patch(
 
 documentsRouter.delete(
   '/:documentId',
+  getWriteLimiter(),
   asyncHandler(async (request, response) => {
     const auth = getAuth(request);
     const parsedId = objectIdSchema.safeParse(request.params.documentId);

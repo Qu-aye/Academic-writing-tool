@@ -184,6 +184,69 @@ function extensionOf(fileName: string) {
   return path.extname(fileName).toLowerCase();
 }
 
+const MAX_ARCHIVE_XML_LENGTH = 10_000_000;
+const TEXT_EXTENSIONS = new Set([
+  '.txt',
+  '.text',
+  '.md',
+  '.markdown',
+  '.html',
+  '.htm',
+  '.csv',
+  '.tsv',
+  '.json',
+  '.xml',
+  '.yaml',
+  '.yml',
+]);
+
+function startsWith(buffer: Buffer, bytes: number[], offset = 0) {
+  return bytes.every((byte, index) => buffer[offset + index] === byte);
+}
+
+/**
+ * Checks the file signature, not only the file name, so a renamed executable or
+ * script cannot reach a parser. Text formats must not contain NUL bytes.
+ */
+export function assertFileSignature(extension: string, buffer: Buffer) {
+  const mismatch = () => {
+    throw new Error('The file content does not match its extension.');
+  };
+
+  if (buffer.length === 0) {
+    mismatch();
+  }
+
+  switch (extension) {
+    case '.pdf':
+      if (!startsWith(buffer, [0x25, 0x50, 0x44, 0x46, 0x2d])) mismatch();
+      return;
+    case '.docx':
+    case '.odt':
+      // Both are ZIP archives.
+      if (!startsWith(buffer, [0x50, 0x4b, 0x03, 0x04])) mismatch();
+      return;
+    case '.doc':
+      // OLE compound file.
+      if (!startsWith(buffer, [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])) mismatch();
+      return;
+    case '.rtf': {
+      const head = buffer.subarray(0, 5).toString('latin1');
+      if (!head.startsWith('{\\rtf')) mismatch();
+      return;
+    }
+    default:
+      if (TEXT_EXTENSIONS.has(extension)) {
+        const sample = buffer.subarray(0, 4096);
+        if (sample.includes(0)) mismatch();
+        return;
+      }
+      throw new Error(
+        'Unsupported file type. Upload txt, md, html, pdf, doc, docx, odt, rtf, csv, tsv, json, xml, yaml, or yml files.',
+      );
+  }
+}
+
 function stripRtf(rtf: string) {
   return rtf
     .replace(/\\par[d]?/g, '\n')
@@ -216,6 +279,10 @@ async function parseDocx(buffer: Buffer) {
   const archive = await JSZip.loadAsync(buffer);
   const documentXml = await archive.file('word/document.xml')?.async('text');
 
+  if (documentXml && documentXml.length > MAX_ARCHIVE_XML_LENGTH) {
+    throw new Error('The document is too large to import.');
+  }
+
   if (documentXml) {
     const paragraphs = Array.from(documentXml.matchAll(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/gi))
       .map((paragraph) => parseDocxParagraph(paragraph[0]))
@@ -243,6 +310,10 @@ async function parseOdt(buffer: Buffer) {
     throw new Error('The ODT file is missing content.xml.');
   }
 
+  if (contentXml.length > MAX_ARCHIVE_XML_LENGTH) {
+    throw new Error('The document is too large to import.');
+  }
+
   const extracted = contentXml
     .replace(/<\/text:h>/g, '\n\n')
     .replace(/<\/text:p>/g, '\n\n')
@@ -257,6 +328,7 @@ async function parseOdt(buffer: Buffer) {
 
 async function parseDocumentByExtension(file: UploadedDocument) {
   const extension = extensionOf(file.originalname);
+  assertFileSignature(extension, file.buffer);
 
   switch (extension) {
     case '.html':

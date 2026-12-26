@@ -2,7 +2,10 @@ import type { NextFunction, Request, Response } from 'express';
 import { getAuth } from './auth.js';
 import { UserModel } from '../models/User.js';
 
-const FREE_TIER_MONTHLY_LIMIT = Number(process.env.FREE_TIER_SEARCH_LIMIT ?? 10);
+function freeTierMonthlyLimit() {
+  const parsed = Number(process.env.FREE_TIER_SEARCH_LIMIT ?? 10);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.trunc(parsed) : 10;
+}
 
 /**
  * Enforces the free monthly search quota.
@@ -18,13 +21,16 @@ export async function requireSearchEntitlement(
 ) {
   try {
     const auth = getAuth(request);
+    const monthlyLimit = freeTierMonthlyLimit();
     const user = await UserModel.findOne({ firebaseUid: auth.uid }).select(
       'subscriptionTier searchCount searchCountResetAt',
     );
 
     if (!user) {
-      // The user document has not been created yet; auth middleware syncs it.
-      next();
+      // Without a profile the quota cannot be checked, so do not give a free pass.
+      response.status(403).json({
+        error: 'Your account profile is not ready. Sign in again and retry.',
+      });
       return;
     }
 
@@ -49,7 +55,7 @@ export async function requireSearchEntitlement(
       {
         firebaseUid: auth.uid,
         subscriptionTier: 'free',
-        searchCount: { $lt: FREE_TIER_MONTHLY_LIMIT },
+        searchCount: { $lt: monthlyLimit },
       },
       {
         $inc: { searchCount: 1 },
@@ -64,8 +70,8 @@ export async function requireSearchEntitlement(
       response.status(402).json({
         error: 'Search quota exceeded. Upgrade to premium for unlimited searches.',
         quota: {
-          used: current?.searchCount ?? FREE_TIER_MONTHLY_LIMIT,
-          limit: FREE_TIER_MONTHLY_LIMIT,
+          used: current?.searchCount ?? monthlyLimit,
+          limit: monthlyLimit,
         },
       });
       return;

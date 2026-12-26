@@ -3,6 +3,8 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { getAuth } from '../middleware/auth.js';
 import { asyncHandler } from '../middleware/asyncHandler.js';
+import { getWriteLimiter } from '../middleware/rateLimits.js';
+import { UserModel } from '../models/User.js';
 import { WorkspaceModel } from '../models/Workspace.js';
 
 const MAX_WORKSPACE_MEMBERS = 50;
@@ -22,6 +24,7 @@ export const workspacesRouter = Router();
 
 workspacesRouter.post(
   '/',
+  getWriteLimiter(),
   asyncHandler(async (request, response) => {
     const auth = getAuth(request);
     const parsed = createWorkspaceSchema.safeParse(request.body);
@@ -56,6 +59,7 @@ workspacesRouter.get(
 
 workspacesRouter.put(
   '/:workspaceId/members/:userId',
+  getWriteLimiter(),
   asyncHandler(async (request, response) => {
     const auth = getAuth(request);
     const parsedWorkspaceId = workspaceIdSchema.safeParse(request.params.workspaceId);
@@ -110,6 +114,13 @@ workspacesRouter.put(
         return;
       }
 
+      // Only add accounts that exist in this app.
+      const targetUser = await UserModel.exists({ firebaseUid: parsed.data.userId });
+      if (!targetUser) {
+        response.status(404).json({ error: 'User not found.' });
+        return;
+      }
+
       workspace.members.push(parsed.data);
     }
 
@@ -120,6 +131,7 @@ workspacesRouter.put(
 
 workspacesRouter.delete(
   '/:workspaceId/members/:userId',
+  getWriteLimiter(),
   asyncHandler(async (request, response) => {
     const auth = getAuth(request);
     const parsedWorkspaceId = workspaceIdSchema.safeParse(request.params.workspaceId);
@@ -160,6 +172,7 @@ workspacesRouter.delete(
 
 workspacesRouter.delete(
   '/:workspaceId',
+  getWriteLimiter(),
   asyncHandler(async (request, response) => {
     const auth = getAuth(request);
     const parsedWorkspaceId = workspaceIdSchema.safeParse(request.params.workspaceId);
