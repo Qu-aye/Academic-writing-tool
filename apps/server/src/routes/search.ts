@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, getAuth } from '../middleware/auth.js';
 import { requireSearchEntitlement } from '../middleware/searchEntitlement.js';
 import { searchAcademicSources } from '../services/searchProviders.js';
 import { generateCitation } from '../services/citationGeneration.js';
@@ -17,6 +17,9 @@ const searchRateLimiter = rateLimit({
   limit: SEARCH_REQUESTS_PER_MINUTE,
   standardHeaders: true,
   legacyHeaders: false,
+  // Runs after requireAuth, so the signed-in user is the key. This stops one
+  // account from spreading requests over many IPs to reset its own limit.
+  keyGenerator: (request) => `user:${getAuth(request)?.uid ?? 'anonymous'}`,
   message: {
     error: 'Too many search requests. Please wait before trying again.',
   },
@@ -36,8 +39,8 @@ const citationRequestSchema = z.object({
 
 searchRouter.get(
   '/',
-  searchRateLimiter,
   requireAuth,
+  searchRateLimiter,
   requireSearchEntitlement,
   async (request, response) => {
     const parsed = searchQuerySchema.safeParse(
@@ -63,8 +66,8 @@ searchRouter.get(
 
 searchRouter.post(
   '/citation',
-  searchRateLimiter,
   requireAuth,
+  searchRateLimiter,
   requireSearchEntitlement,
   async (request, response) => {
     const parsed = citationRequestSchema.safeParse(request.body ?? {});

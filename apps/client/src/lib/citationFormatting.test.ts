@@ -117,6 +117,25 @@ describe('formatBibliography', () => {
   it('reports an empty bibliography without throwing', () => {
     expect(formatBibliography([], 'apa')).toContain('bibliography-empty');
   });
+
+  it('escapes or removes HTML in citation metadata for rendered styles', () => {
+    const unsafe: AcademicSource = {
+      ...single,
+      title: '<img src=x onerror=alert(1)>Ownership',
+      containerTitle: '<script>alert(2)</script>Journal',
+    };
+
+    for (const style of ['apa', 'vancouver', 'harvard-ctr', 'mla'] as const) {
+      const html = formatBibliography([{ source: unsafe }], style);
+
+      // Citation.js escapes the metadata; the sanitizer is the second layer.
+      expect(html).not.toContain('<img');
+      expect(html).not.toMatch(/<[^>]*\son[a-z]+\s*=/i);
+      expect(html).not.toContain('<script');
+      // The text stays visible; only casing differs between styles.
+      expect(html.toLowerCase()).toContain('ownership');
+    }
+  });
 });
 
 const regressionAuthors = [

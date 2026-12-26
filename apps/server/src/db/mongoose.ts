@@ -2,6 +2,9 @@ import mongoose from 'mongoose';
 
 let connectionPromise: Promise<typeof mongoose> | null = null;
 
+// Treat query values that look like operators ({"$gt": ""}) as plain values.
+mongoose.set('sanitizeFilter', true);
+
 export function connectDatabase() {
   const mongoUri = process.env.MONGODB_URI;
 

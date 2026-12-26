@@ -1,10 +1,12 @@
-import './config/env.js';
+import { validateEnv } from './config/env.js';
 import { createApp } from './app.js';
 import { connectDatabase } from './db/mongoose.js';
 
 const port = Number(process.env.PORT ?? 4000);
 
 async function start() {
+  validateEnv();
+
   try {
     await connectDatabase();
   } catch (error) {

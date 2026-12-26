@@ -15,6 +15,10 @@ import {
 import { parsePublisherPdfText } from '../services/publisherPdf';
 import { sanitizeHtml } from '../services/htmlSanitizer';
 import { UserModel, normalizeSubscriptionStatus } from '../models/User';
+import { assertFileSignature } from '../services/documentParsing';
+import { parsePagination } from '../routes/documents';
+import { validateEnv } from '../config/env';
+import { buildCorsOptions } from '../app';
 import {
   academicSourceSchema,
   citationsSchema,
@@ -905,5 +909,159 @@ describe('sanitizeHtml', () => {
     expect(clean).not.toContain('iframe');
     expect(clean).toContain('<p>a</p>');
     expect(clean).toContain('<p>b</p>');
+  });
+
+  it('blocks entity-encoded and whitespace-split script URLs', () => {
+    const encoded = sanitizeHtml('<a href="&#106;avascript:alert(1)">x</a>');
+    const split = sanitizeHtml('<a href="java\tscript:alert(1)">x</a>');
+
+    expect(encoded).not.toContain('javascript:');
+    expect(encoded).not.toContain('href');
+    expect(split).not.toContain('href');
+  });
+
+  it('keeps only http, https, mailto and relative links', () => {
+    const html = sanitizeHtml(
+      '<a href="https://example.com" target="_blank">a</a><a href="mailto:a@b.test">b</a><a href="data:text/html,x">c</a>',
+    );
+
+    expect(html).toContain('href="https://example.com"');
+    expect(html).toContain('href="mailto:a@b.test"');
+    expect(html).not.toContain('data:');
+    expect(html).not.toContain('target');
+  });
+
+  it('cannot be reassembled with nested blocked tags', () => {
+    const clean = sanitizeHtml('<scr<script>ipt>alert(1)</script>');
+
+    expect(clean.toLowerCase()).not.toContain('<script');
+  });
+
+  it('drops svg, unquoted handlers and unsafe style values', () => {
+    const clean = sanitizeHtml(
+      '<svg onload=alert(1)></svg><p onclick=alert(1) style="background-color: red; background-image: url(javascript:alert(1))">ok</p>',
+    );
+
+    expect(clean).not.toContain('<svg');
+    expect(clean).not.toContain('onload');
+    expect(clean).not.toContain('onclick');
+    expect(clean).not.toContain('url(');
+    expect(clean).toContain('background-color: red');
+    expect(clean).toContain('>ok</p>');
+  });
+});
+
+describe('upload file signature checks', () => {
+  it('accepts files whose content matches the extension', () => {
+    expect(() =>
+      assertFileSignature('.pdf', Buffer.from('%PDF-1.7 test')),
+    ).not.toThrow();
+    expect(() =>
+      assertFileSignature('.docx', Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00])),
+    ).not.toThrow();
+    expect(() =>
+      assertFileSignature('.doc', Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])),
+    ).not.toThrow();
+    expect(() => assertFileSignature('.rtf', Buffer.from('{\\rtf1 hello'))).not.toThrow();
+    expect(() => assertFileSignature('.txt', Buffer.from('plain text'))).not.toThrow();
+  });
+
+  it('rejects a renamed file and binary text', () => {
+    expect(() => assertFileSignature('.pdf', Buffer.from('MZ executable'))).toThrow(
+      'does not match its extension',
+    );
+    expect(() => assertFileSignature('.docx', Buffer.from('%PDF-1.7'))).toThrow();
+    expect(() => assertFileSignature('.txt', Buffer.from([0x61, 0x00, 0x62]))).toThrow();
+    expect(() => assertFileSignature('.exe', Buffer.from('MZ'))).toThrow('Unsupported file type');
+    expect(() => assertFileSignature('.pdf', Buffer.alloc(0))).toThrow();
+  });
+});
+
+describe('document pagination', () => {
+  it('clamps the page, limit and invalid values', () => {
+    expect(parsePagination(undefined, undefined)).toEqual({ page: 1, limit: 50 });
+    expect(parsePagination('abc', 'xyz')).toEqual({ page: 1, limit: 50 });
+    expect(parsePagination('-5', '1000')).toEqual({ page: 1, limit: 100 });
+    expect(parsePagination('2.9', '0')).toEqual({ page: 2, limit: 1 });
+    expect(parsePagination(1e12, 10)).toEqual({ page: 100000, limit: 10 });
+  });
+});
+
+describe('environment validation', () => {
+  const valid = {
+    MONGODB_URI: 'mongodb://localhost/test',
+    FIREBASE_SERVICE_ACCOUNT_JSON: '{}',
+    NODE_ENV: 'production',
+    CLIENT_ORIGIN: 'https://app.example.com',
+    PORT: '4000',
+  };
+
+  it('accepts a complete configuration', () => {
+    expect(() => validateEnv(valid)).not.toThrow();
+  });
+
+  it('rejects missing database and Firebase credentials', () => {
+    expect(() => validateEnv({})).toThrow('MONGODB_URI');
+    expect(() => validateEnv({ MONGODB_URI: valid.MONGODB_URI })).toThrow(
+      'FIREBASE_SERVICE_ACCOUNT_JSON',
+    );
+  });
+
+  it('requires CLIENT_ORIGIN in production only', () => {
+    expect(() =>
+      validateEnv({ ...valid, NODE_ENV: 'production', CLIENT_ORIGIN: '' }),
+    ).toThrow('CLIENT_ORIGIN');
+    expect(() => validateEnv({ ...valid, NODE_ENV: 'development', CLIENT_ORIGIN: '' })).not.toThrow();
+  });
+
+  it('rejects invalid numeric settings', () => {
+    expect(() => validateEnv({ ...valid, PORT: 'abc' })).toThrow('PORT');
+    expect(() => validateEnv({ ...valid, FREE_TIER_SEARCH_LIMIT: '-1' })).toThrow(
+      'FREE_TIER_SEARCH_LIMIT',
+    );
+    expect(() => validateEnv({ ...valid, SEARCH_PROVIDER_TIMEOUT_MS: '1.5' })).toThrow(
+      'SEARCH_PROVIDER_TIMEOUT_MS',
+    );
+  });
+});
+
+describe('CORS configuration', () => {
+  function checkOrigin(options: ReturnType<typeof buildCorsOptions>, origin: string) {
+    return new Promise<boolean>((resolve) => {
+      options.origin(origin, (error, allow) => resolve(!error && allow === true));
+    });
+  }
+
+  it('rejects unknown origins in production', async () => {
+    const options = buildCorsOptions({
+      NODE_ENV: 'production',
+      CLIENT_ORIGIN: 'https://app.example.com/',
+    });
+
+    expect(await checkOrigin(options, 'https://app.example.com')).toBe(true);
+    expect(await checkOrigin(options, 'https://evil.example.com')).toBe(false);
+  });
+
+  it('rejects every browser origin in production when the list is empty', async () => {
+    const options = buildCorsOptions({ NODE_ENV: 'production', CLIENT_ORIGIN: '' });
+
+    expect(await checkOrigin(options, 'https://evil.example.com')).toBe(false);
+    expect(await checkOrigin(options, 'http://localhost:5173')).toBe(false);
+  });
+
+  it('allows any origin in development when the list is empty', async () => {
+    const options = buildCorsOptions({ NODE_ENV: 'development', CLIENT_ORIGIN: '' });
+
+    expect(await checkOrigin(options, 'http://localhost:5173')).toBe(true);
+  });
+
+  it('allows server-to-server calls without an Origin header', async () => {
+    const options = buildCorsOptions({ NODE_ENV: 'production', CLIENT_ORIGIN: '' });
+
+    expect(
+      await new Promise<boolean>((resolve) => {
+        options.origin(undefined, (error, allow) => resolve(!error && allow === true));
+      }),
+    ).toBe(true);
   });
 });

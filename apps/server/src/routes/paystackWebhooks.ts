@@ -69,8 +69,9 @@ paystackCheckoutRouter.post('/', async (request, response) => {
     response.json({ authorizationUrl: data.data.authorization_url });
   } catch (error) {
     console.error('Paystack checkout failed', error);
+    // Do not pass upstream details to the client.
     response.status(502).json({
-      error: error instanceof Error ? error.message : 'Payment initialization failed.',
+      error: 'Unable to start checkout right now. Please try again.',
     });
   }
 });

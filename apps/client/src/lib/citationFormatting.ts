@@ -6,6 +6,7 @@ import {
   normalizePages,
   sanitizeAuthors,
 } from '../../../server/src/shared/citationCore';
+import { sanitizeHtml } from '../../../server/src/shared/htmlSanitizer';
 
 export type BibliographyItem = { source: AcademicSource };
 
@@ -245,20 +246,28 @@ export function formatBibliography(entries: BibliographyItem[], style: CitationS
   }
 
   const cslTemplate = CSL_TEMPLATE_BY_STYLE[style];
+  let html: string | null = null;
 
   if (cslTemplate) {
     try {
-      return formatWithCitationJs(sources, cslTemplate);
+      html = formatWithCitationJs(sources, cslTemplate);
     } catch {
       // Fall back to the manual formatter below if Citation.js rejects a record.
+      html = null;
     }
   }
 
-  const buildEntry = style === 'mla' ? buildMlaEntry : buildHarvardReference;
+  if (html === null) {
+    const buildEntry = style === 'mla' ? buildMlaEntry : buildHarvardReference;
+    const ordered = style === 'vancouver' ? sources : [...sources].sort(compareAlphabetically);
+    const items = ordered
+      .map((source) => `<div class="csl-entry">${buildEntry(source)}</div>`)
+      .join('');
 
-  const ordered = style === 'vancouver' ? sources : [...sources].sort(compareAlphabetically);
+    html = `<div class="csl-bib-body">${items}</div>`;
+  }
 
-  const items = ordered.map((source) => `<div class="csl-entry">${buildEntry(source)}</div>`).join('');
-
-  return `<div class="csl-bib-body">${items}</div>`;
+  // The HTML is inserted with dangerouslySetInnerHTML. Titles and author names
+  // come from external providers, so clean the result again before rendering.
+  return sanitizeHtml(html);
 }
