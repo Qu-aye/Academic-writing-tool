@@ -39,7 +39,7 @@ const dashboardNav: NavItem[] = [
   { label: 'Subscription', path: '/subscription' },
 ];
 
-const APP_ROUTES: Route[] = [
+const APP_ROUTE_SET = new Set<string>([
   '/',
   '/features',
   '/about',
@@ -47,9 +47,7 @@ const APP_ROUTES: Route[] = [
   '/dashboard',
   '/dashboard/editor',
   '/subscription',
-];
-
-const APP_ROUTE_SET = new Set<string>(APP_ROUTES);
+]);
 
 function isRoute(value: string): value is Route {
   return APP_ROUTE_SET.has(value);
@@ -73,22 +71,29 @@ function restoreFallbackRoute(): void {
   current.searchParams.delete('__route');
   let target = current.pathname + current.search + current.hash;
 
+  // Only accept a same-origin path to a known app route. Reject protocol-
+  // relative (//) and malformed values so a bad link cannot crash the app.
   if (fallback.startsWith('/') && !fallback.startsWith('//')) {
-    const candidate = new URL(fallback, window.location.origin);
+    try {
+      const candidate = new URL(fallback, window.location.origin);
 
-    if (candidate.origin === window.location.origin && isRoute(candidate.pathname)) {
-      target = candidate.pathname + candidate.search + candidate.hash;
+      if (candidate.origin === window.location.origin && isRoute(candidate.pathname)) {
+        target = candidate.pathname + candidate.search + candidate.hash;
+      }
+    } catch {
+      // Ignore a malformed fallback and keep the cleaned URL.
     }
   }
 
   window.history.replaceState({}, '', target);
 }
 
+if (typeof window !== 'undefined') {
+  restoreFallbackRoute();
+}
+
 function useRoute() {
-  const [route, setRoute] = useState<Route>(() => {
-    restoreFallbackRoute();
-    return normalizePath(window.location.pathname);
-  });
+  const [route, setRoute] = useState<Route>(() => normalizePath(window.location.pathname));
 
   useEffect(() => {
     const handlePopState = () => setRoute(normalizePath(window.location.pathname));

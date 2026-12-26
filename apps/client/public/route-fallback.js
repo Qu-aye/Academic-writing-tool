@@ -8,7 +8,14 @@
     '/dashboard/editor',
     '/subscription',
   ];
-  var path = window.location.pathname.replace(/\/+$/, '') || '/';
+  var rawPath = window.location.pathname;
+
+  // Do not collapse a protocol-relative path such as //example.com.
+  if (rawPath.indexOf('//') === 0) {
+    return;
+  }
+
+  var path = rawPath.replace(/\/+$/, '') || '/';
 
   if (validRoutes.indexOf(path) === -1) {
     return;
