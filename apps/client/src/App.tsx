@@ -39,24 +39,56 @@ const dashboardNav: NavItem[] = [
   { label: 'Subscription', path: '/subscription' },
 ];
 
+const APP_ROUTES: Route[] = [
+  '/',
+  '/features',
+  '/about',
+  '/contact',
+  '/dashboard',
+  '/dashboard/editor',
+  '/subscription',
+];
+
+const APP_ROUTE_SET = new Set<string>(APP_ROUTES);
+
+function isRoute(value: string): value is Route {
+  return APP_ROUTE_SET.has(value);
+}
+
 function normalizePath(pathname: string): Route {
-  if (
-    pathname === '/' ||
-    pathname === '/features' ||
-    pathname === '/about' ||
-    pathname === '/contact' ||
-    pathname === '/dashboard' ||
-    pathname === '/dashboard/editor' ||
-    pathname === '/subscription'
-  ) {
-    return pathname;
+  return isRoute(pathname) ? pathname : '/';
+}
+
+// Static hosts without a rewrite rule answer deep links with 404.html, which
+// forwards the path here as ?__route=. Put the original URL back before the
+// first render so a refresh opens the same page.
+function restoreFallbackRoute(): void {
+  const current = new URL(window.location.href);
+  const fallback = current.searchParams.get('__route');
+
+  if (fallback === null) {
+    return;
   }
 
-  return '/';
+  current.searchParams.delete('__route');
+  let target = current.pathname + current.search + current.hash;
+
+  if (fallback.startsWith('/') && !fallback.startsWith('//')) {
+    const candidate = new URL(fallback, window.location.origin);
+
+    if (candidate.origin === window.location.origin && isRoute(candidate.pathname)) {
+      target = candidate.pathname + candidate.search + candidate.hash;
+    }
+  }
+
+  window.history.replaceState({}, '', target);
 }
 
 function useRoute() {
-  const [route, setRoute] = useState<Route>(() => normalizePath(window.location.pathname));
+  const [route, setRoute] = useState<Route>(() => {
+    restoreFallbackRoute();
+    return normalizePath(window.location.pathname);
+  });
 
   useEffect(() => {
     const handlePopState = () => setRoute(normalizePath(window.location.pathname));
