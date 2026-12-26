@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import mongoose from 'mongoose';
 import multer from 'multer';
 import { z } from 'zod';
 import { getAuth } from '../middleware/auth.js';
@@ -161,8 +162,8 @@ documentsRouter.get(
       ? { workspaceId }
       : {
           $or: [
-            { ownerId: auth.uid, workspaceId: { $exists: false } },
-            { workspaceId: { $in: accessibleWorkspaceIds } },
+            { ownerId: auth.uid, workspaceId: mongoose.trusted({ $exists: false }) },
+            { workspaceId: mongoose.trusted({ $in: accessibleWorkspaceIds }) },
           ],
         };
 

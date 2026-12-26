@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
+import mongoose from 'mongoose';
 import { getAuth } from './auth.js';
 import { UserModel } from '../models/User.js';
 
@@ -46,7 +47,10 @@ export async function requireSearchEntitlement(
     await UserModel.updateOne(
       {
         firebaseUid: auth.uid,
-        $or: [{ searchCountResetAt: { $lt: monthStart } }, { searchCountResetAt: null }],
+        $or: [
+          { searchCountResetAt: mongoose.trusted({ $lt: monthStart }) },
+          { searchCountResetAt: null },
+        ],
       },
       { $set: { searchCount: 0, searchCountResetAt: monthStart } },
     );
@@ -55,7 +59,7 @@ export async function requireSearchEntitlement(
       {
         firebaseUid: auth.uid,
         subscriptionTier: 'free',
-        searchCount: { $lt: monthlyLimit },
+        searchCount: mongoose.trusted({ $lt: monthlyLimit }),
       },
       {
         $inc: { searchCount: 1 },
