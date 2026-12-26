@@ -1,5 +1,9 @@
 import crypto from 'node:crypto';
-import { beforeEach, describe, expect, it } from 'vitest';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import mongoose from 'mongoose';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { generateCitation } from '../services/citationGeneration';
 import {
@@ -16,8 +20,11 @@ import {
 import { parsePublisherPdfText } from '../services/publisherPdf';
 import { sanitizeHtml } from '../services/htmlSanitizer';
 import { UserModel, normalizeSubscriptionStatus } from '../models/User';
+import { DocumentModel } from '../models/Document';
+import { WorkspaceModel } from '../models/Workspace';
+import { requireSearchEntitlement } from '../middleware/searchEntitlement';
 import { assertFileSignature } from '../services/documentParsing';
-import { parsePagination } from '../routes/documents';
+import { documentsRouter, parsePagination } from '../routes/documents';
 import { validateEnv } from '../config/env';
 import { buildCorsOptions } from '../app';
 import {
@@ -1209,5 +1216,119 @@ describe('Paystack webhook plan updates', () => {
 
   it('ignores events that do not change a plan', () => {
     expect(describePaystackEventUpdate({ event: 'transfer.success', data: {} })).toBeNull();
+  });
+});
+
+describe('queries with sanitizeFilter enabled', () => {
+  beforeEach(() => {
+    mongoose.set('sanitizeFilter', true);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    mongoose.set('sanitizeFilter', false);
+  });
+
+  it('lets a free user pass the search quota check', async () => {
+    const collection = UserModel.collection as unknown as {
+      findOne: (filter: Record<string, unknown>) => Promise<unknown>;
+      updateOne: (filter: Record<string, unknown>) => Promise<unknown>;
+      findOneAndUpdate: (filter: Record<string, unknown>) => Promise<unknown>;
+    };
+    const rawUser = {
+      _id: new mongoose.Types.ObjectId(),
+      firebaseUid: 'quota-user',
+      subscriptionTier: 'free',
+      subscriptionStatus: 'none',
+      searchCount: 2,
+      searchCountResetAt: new Date('2026-11-01T00:00:00.000Z'),
+    };
+    const findOneAndUpdate = vi.fn(async (filter: Record<string, unknown>) => ({
+      ...rawUser,
+      searchCount: 3,
+    }));
+    vi.spyOn(collection, 'findOne').mockResolvedValue(rawUser);
+    const updateOne = vi
+      .spyOn(collection, 'updateOne')
+      .mockResolvedValue({ acknowledged: true, matchedCount: 1, modifiedCount: 1 });
+    vi.spyOn(collection, 'findOneAndUpdate').mockImplementation(findOneAndUpdate);
+
+    const request = { auth: { uid: 'quota-user' } } as unknown as Request;
+    const status = vi.fn();
+    const response = { status, json: vi.fn() } as unknown as Response;
+    const next = vi.fn() as unknown as NextFunction;
+
+    await requireSearchEntitlement(request, response, next);
+
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(status).not.toHaveBeenCalled();
+    expect(updateOne).toHaveBeenCalledTimes(1);
+    expect(updateOne.mock.calls[0][0]).toMatchObject({
+      firebaseUid: 'quota-user',
+      $or: [{ searchCountResetAt: { $lt: expect.any(Date) } }, { searchCountResetAt: null }],
+    });
+    expect(findOneAndUpdate).toHaveBeenCalledTimes(1);
+    expect(findOneAndUpdate.mock.calls[0][0]).toMatchObject({
+      firebaseUid: 'quota-user',
+      subscriptionTier: 'free',
+      searchCount: { $lt: 10 },
+    });
+  });
+
+  it('lists accessible documents without a cast error', async () => {
+    const workspaceCollection = WorkspaceModel.collection as unknown as {
+      find: (filter: Record<string, unknown>, options?: Record<string, unknown>) => Promise<unknown>;
+    };
+    const documentCollection = DocumentModel.collection as unknown as {
+      find: (filter: Record<string, unknown>, options?: Record<string, unknown>) => Promise<unknown>;
+    };
+    const workspaceFind = vi.fn(async () => ({
+      toArray: async () => [
+        {
+          _id: new mongoose.Types.ObjectId(),
+          workspaceId: 'workspace-1',
+          name: 'Lab',
+          ownerId: 'owner-1',
+          members: [{ userId: 'user-1', role: 'editor' }],
+        },
+      ],
+    }));
+    const documentFind = vi.fn(async () => ({ toArray: async () => [] }));
+    vi.spyOn(workspaceCollection, 'find').mockImplementation(workspaceFind);
+    vi.spyOn(documentCollection, 'find').mockImplementation(documentFind);
+
+    const app = express();
+    app.use((request, _response, next) => {
+      (request as Request & { auth?: { uid: string } }).auth = { uid: 'user-1' };
+      next();
+    });
+    app.use('/api/documents', documentsRouter);
+
+    const server = await new Promise<Server>((resolve) => {
+      const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
+    });
+
+    try {
+      const { port } = server.address() as AddressInfo;
+      const response = await fetch(`http://127.0.0.1:${port}/api/documents`);
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ documents: [], page: 1, limit: 50 });
+      expect(workspaceFind).toHaveBeenCalledWith(
+        { 'members.userId': 'user-1' },
+        expect.anything(),
+      );
+      expect(documentFind).toHaveBeenCalledTimes(1);
+      expect(documentFind.mock.calls[0][0]).toMatchObject({
+        $or: [
+          { ownerId: 'user-1', workspaceId: { $exists: false } },
+          { workspaceId: { $in: ['workspace-1'] } },
+        ],
+      });
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      });
+    }
   });
 });
