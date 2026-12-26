@@ -635,7 +635,7 @@ function SubscriptionPage() {
 
   if (loading) {
     return (
-      <section className="dashboard-panel">
+      <section className="dashboard-panel dashboard-panel--compact">
         <span className="eyebrow">Subscription</span>
         <h1>Checking your account...</h1>
       </section>
@@ -644,7 +644,7 @@ function SubscriptionPage() {
 
   if (!user) {
     return (
-      <section className="dashboard-panel">
+      <section className="dashboard-panel dashboard-panel--compact">
         <span className="eyebrow">Subscription</span>
         <h1>Sign in to manage your plan</h1>
         <button className="primary-link primary-link--button" type="button" onClick={signInWithGoogle}>
@@ -655,7 +655,7 @@ function SubscriptionPage() {
   }
 
   return (
-    <section className="dashboard-panel">
+    <section className="dashboard-panel dashboard-panel--compact">
       <span className="eyebrow">Subscription</span>
       <h1>Choose your plan</h1>
       {profile && (
