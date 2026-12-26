@@ -221,6 +221,12 @@ For production deployment (e.g., on Render.com):
 
 See `render.yaml` for service configuration.
 
+The frontend is a single-page app with real URL paths such as `/dashboard/editor`.
+The static site must rewrite unknown paths to `/index.html`, so a page refresh opens
+the same page instead of a 404. `render.yaml` sets this rule (`/*` -> `/index.html`,
+type `rewrite`). If you created the static site by hand, add the same rule in the
+service's **Settings -> Redirects/Rewrites** in the Render dashboard.
+
 ## 12. Additional Resources
 
 - [Tiptap Documentation](https://tiptap.dev/)
