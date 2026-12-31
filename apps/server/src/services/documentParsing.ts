@@ -298,7 +298,9 @@ async function parseDocx(buffer: Buffer) {
 }
 
 async function parsePdf(buffer: Buffer) {
-  const result = await pdfParse(buffer);
+  // pdf-parse fails on a Node Buffer in current Node versions; it needs a
+  // plain Uint8Array view of the same bytes.
+  const result = await pdfParse(new Uint8Array(buffer));
   return textToHtml(result.text);
 }
 

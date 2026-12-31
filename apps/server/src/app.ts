@@ -6,6 +6,7 @@ import { requireAuth } from './middleware/auth.js';
 import { getApiLimiter, getWriteLimiter } from './middleware/rateLimits.js';
 import { contactRouter } from './routes/contact.js';
 import { documentsRouter } from './routes/documents.js';
+import { libraryRouter } from './routes/library.js';
 import { searchRouter } from './routes/search.js';
 import { paystackCheckoutRouter, paystackWebhookRouter } from './routes/paystackWebhooks.js';
 import { workspacesRouter } from './routes/workspaces.js';
@@ -114,6 +115,7 @@ export function createApp() {
 
   app.use('/api/contact', contactRouter);
   app.use('/api/documents', requireAuth, documentsRouter);
+  app.use('/api/library', requireAuth, libraryRouter);
   app.use('/api/workspaces', requireAuth, workspacesRouter);
   app.use('/api/users', requireAuth, usersRouter);
   app.use('/api/search', searchRouter);
@@ -126,6 +128,18 @@ export function createApp() {
     if (error instanceof Error && error.message === 'CORS origin not allowed') {
       response.status(403).json({ error: error.message });
       return;
+    }
+
+    if (error && typeof error === 'object' && 'code' in error) {
+      const errorCode = (error as { code?: string }).code;
+      if (errorCode === 'LIMIT_FILE_SIZE') {
+        response.status(413).json({ error: 'The PDF file is too large. The limit is 20 MB.' });
+        return;
+      }
+      if (errorCode === 'LIMIT_UNEXPECTED_FILE' || errorCode === 'LIMIT_FILE_COUNT') {
+        response.status(400).json({ error: 'Please upload one PDF file.' });
+        return;
+      }
     }
 
     if (error && typeof error === 'object' && 'type' in error) {

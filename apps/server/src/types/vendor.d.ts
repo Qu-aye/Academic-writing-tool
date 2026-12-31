@@ -1,12 +1,13 @@
 declare module 'pdf-parse' {
   type PdfParseResult = {
     text: string;
+    numpages: number;
   };
 
   type PdfParseOptions = { max?: number };
 
   export default function pdfParse(
-    dataBuffer: Buffer,
+    dataBuffer: Buffer | Uint8Array,
     options?: PdfParseOptions,
   ): Promise<PdfParseResult>;
 }

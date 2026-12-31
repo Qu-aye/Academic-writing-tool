@@ -6,6 +6,7 @@
     '/contact',
     '/dashboard',
     '/dashboard/editor',
+    '/dashboard/library',
     '/subscription',
   ];
   var rawPath = window.location.pathname;

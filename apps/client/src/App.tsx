@@ -4,6 +4,7 @@ import { EditorShell } from './components/EditorShell';
 import { StyleSelector } from './components/StyleSelector';
 import { BibliographyPanel } from './components/BibliographyPanel';
 import { WorkspacesPanel } from './components/WorkspacesPanel';
+import { PdfLibrary } from './components/PdfLibrary';
 import { sendContactMessage } from './api/contact';
 import { apiRequest } from './api/client';
 import { deleteDocument, listDocuments } from './api/documents';
@@ -12,7 +13,15 @@ import { DocumentProvider, useDocument } from './context/DocumentContext';
 import { useTheme } from './context/ThemeContext';
 import { ErrorBoundary } from 'react-error-boundary';
 
-type Route = '/' | '/features' | '/about' | '/contact' | '/dashboard' | '/dashboard/editor' | '/subscription';
+type Route =
+  | '/'
+  | '/features'
+  | '/about'
+  | '/contact'
+  | '/dashboard'
+  | '/dashboard/editor'
+  | '/dashboard/library'
+  | '/subscription';
 
 type NavItem = {
   label: string;
@@ -36,6 +45,7 @@ const marketingNav: NavItem[] = [
 const dashboardNav: NavItem[] = [
   { label: 'Editor', path: '/dashboard/editor' },
   { label: 'Sources', path: '/dashboard' },
+  { label: 'Library', path: '/dashboard/library' },
   { label: 'Subscription', path: '/subscription' },
 ];
 
@@ -46,6 +56,7 @@ const APP_ROUTE_SET = new Set<string>([
   '/contact',
   '/dashboard',
   '/dashboard/editor',
+  '/dashboard/library',
   '/subscription',
 ]);
 
@@ -569,7 +580,11 @@ function DashboardShell({
 function RoutedApp() {
   const { route, navigate } = useRoute();
   const { authError, dismissAuthError } = useAuth();
-  const isDashboard = route === '/dashboard' || route === '/dashboard/editor' || route === '/subscription';
+  const isDashboard =
+    route === '/dashboard' ||
+    route === '/dashboard/editor' ||
+    route === '/dashboard/library' ||
+    route === '/subscription';
   const page = useMemo(() => {
     switch (route) {
       case '/features':
@@ -588,6 +603,12 @@ function RoutedApp() {
         return (
           <DashboardShell currentRoute={route} onNavigate={navigate}>
             <EditorWorkspace />
+          </DashboardShell>
+        );
+      case '/dashboard/library':
+        return (
+          <DashboardShell currentRoute={route} onNavigate={navigate}>
+            <PdfLibrary />
           </DashboardShell>
         );
       case '/subscription':
